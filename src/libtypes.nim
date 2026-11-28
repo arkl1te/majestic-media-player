@@ -32,6 +32,7 @@ proc kindOf(ext: string): string =
   elif ext in AudioExtensions: "Audio"
   elif ext in TrackerExtensions: "Module"
   elif ext in MidiExtensions: "MIDI"
+  elif ext in VgmExtensions: "Game audio"
   elif ext in ImageExtensions: "Picture"
   elif ext == "cue": "Cue sheet"
   else: "Other"
@@ -49,7 +50,7 @@ proc open*(d: TypesDialog, library: int, name: string, exts: seq[string],
   d.scroll = 0
   d.cursor = 0
   var all: seq[string]
-  for e in @VideoExtensions & @AudioExtensions & @TrackerExtensions & @MidiExtensions &
+  for e in @VideoExtensions & @AudioExtensions & @TrackerExtensions & @MidiExtensions & GameAudioExtensions &
            @ImageExtensions & @["cue"]:
     if e notin all: all.add e
   for e in exts:

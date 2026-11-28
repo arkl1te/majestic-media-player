@@ -42,6 +42,7 @@ type
     kaFrameBack = "frame-back"
     kaFaster = "faster"
     kaSlower = "slower"
+    kaJumpTo = "jump-to"
     kaRepeatForever = "repeat-forever"
     kaRepeatPingPong = "repeat-ping-pong"
     kaVolumeUp = "volume-up"
@@ -147,6 +148,7 @@ const
     (kgPlayback, "Frame (sound only: sample) back", "Frame / Sample Back", ","),
     (kgPlayback, "Fast-forward", "Fast-Forward", "Shift+."),
     (kgPlayback, "Slow down", "Slow Down", "Shift+,"),
+    (kgPlayback, "Jump to a time", "Jump To Time", "Ctrl+G"),
     (kgPlayback, "Repeat forever", "Repeat Forever", ""),
     (kgPlayback, "Repeat ping-pong", "Repeat Ping-Pong", ""),
     (kgPlayback, "Volume up", "Volume Up", "Up"),

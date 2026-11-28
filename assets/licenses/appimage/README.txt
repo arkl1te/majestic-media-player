@@ -51,6 +51,17 @@ uruntime, sharun, anylinux.so and cross-libc-dlopen, under the MIT license
 (appimage/AppImage-tools.txt).
 
 
+Game audio inside majestic-media-player: vgmstream
+--------------------------------------------------
+vgmstream (release r2168) is built into the program, with the two CELT versions
+(0.6.1 and 0.11.0) it decodes some FSB files with. ISC-style license
+(vgmstream.txt; it also covers the decoders vgmstream carries in its source) and
+BSD-3-Clause (CELT.txt). Its other codecs are the Arch packages above (mpg123,
+libvorbis, FFmpeg, speex).
+Sources: https://github.com/vgmstream/vgmstream/tree/r2168
+         https://downloads.xiph.org/releases/celt/celt-0.6.1.tar.gz
+         https://downloads.xiph.org/releases/celt/celt-0.11.0.tar.gz
+
 Fonts inside majestic-media-player
 ----------------------------------
 IBM Plex Sans and IBM Plex Mono, SIL Open Font License 1.1 (IBM-Plex-OFL.txt).

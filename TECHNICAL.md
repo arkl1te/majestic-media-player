@@ -29,7 +29,7 @@ but that's optional. Without them it opens empty and you use File ▸ Open.
 ## Building manually
 
 ```sh
-sudo pacman -S --needed nim git base-devel mpv libx11 libxrandr kdialog
+sudo pacman -S --needed nim git base-devel mpv libx11 libxrandr kdialog cmake mpg123 libvorbis speex
 make                                   # fetches pinned deps into ./vendor, then compiles
 make run                               # run from the source tree
 make install                           # per-user install, same as ./install.sh
@@ -59,6 +59,17 @@ window that isn't falls behind a topmost owner).
 Dependencies are pinned in `deps.lock` and cloned by `tools/fetch_deps.sh`, so
 builds don't depend on whatever is in `~/.nimble`.
 
+vgmstream (game audio, `src/vgm.nim`) is pinned there too, at a release, and
+built by `tools/vgmstream.sh` (sourced by `tools/build.sh`) into
+`vendor/vgmstream-build`: a static libvgmstream linked into the player, with
+the system's mpg123, libvorbis, FFmpeg and speex for its codecs (vgmstream's
+CMake leaves out a codec whose library is missing) and both CELT versions FSB
+files use, which its CMake downloads from xiph.org and builds. It's built
+again only when the pin or the script changes (`vendor/vgmstream-build/.stamp`).
+`link.txt` there holds the linker flags for what was built; without it (no
+cmake, a failed build, warned about) the player builds without vgmstream, and
+`-d:noVgmstream` leaves it out on purpose.
+
 ### Windows
 
 `./install.sh` (from Git Bash) fetches the pinned dependencies and prebuilt
@@ -84,6 +95,12 @@ collect them again for a new libmpv.
 | `tools/windows.sh debug` | Unoptimized build with stack traces |
 | `tools/windows.sh install` / `uninstall` | Same as `./install.sh` / `--uninstall` |
 | `tools/windows.sh stage DIR` | Copy what ships (exe, DLLs, `cpu\`, `licenses\`) into DIR |
+
+vgmstream is built with MSVC by `tools/vgmstream.sh` (Visual Studio's own
+cmake when none is on the `PATH`) and linked in; its codecs are the DLLs
+vgmstream's repository ships (`ext_libs/dll-x64`: mpg123, libvorbis, its own
+FFmpeg build, CELT, speex), linked through import libraries made from their
+`.def` files and shipped beside the exe. Not yet tried on Windows.
 
 The Run menu runs its command lines with Git for Windows' bash (set
 `MMP_BASH` to use another).
@@ -470,6 +487,12 @@ it held, to commit.
   and the previous default takes over again. On Windows they go to the
   registry under `HKEY_CURRENT_USER`; an app the user picked in Settings ▸
   Default apps still wins there, and the Formats page says so.
+  Show all types (`assocShowAll`, `assocExtensions`) adds every type the player opens: MIDI,
+  every tracker module and game audio (`GameAudioExtensions`), left out of Select all. On Linux
+  a type the MIME database lacks gets the player's own, `audio/x-majestic-<ext>`: checked, it
+  goes into `~/.local/share/mime/packages/majestic-media-player.xml` (then
+  `update-mime-database`), unchecked it leaves, the file with its last one. Without the toggle,
+  types with no MIME type aren't listed.
 - `src/mediactl*.nim` puts Play/Pause, Previous and Next in the desktop's task bar.
   On Linux that's MPRIS on the session bus, which Plasma's task manager shows in
   a window's tooltip, tying the player to the window by process id and
@@ -642,6 +665,34 @@ it held, to commit.
   Westwood SND1 (codec 1) starts each chunk afresh, so FFmpeg plays it, opened as an EDL of the
   header's length. The playlist's and Library's probes and Media Info take the header's length.
   `nim c -r src/wsaud.nim FILE.aud OUT.raw` decodes a file as the stream holds it.
+- Game audio (`src/vgm.nim`): the formats vgmstream plays (CRI ADX/HCA/AAX, Nintendo
+  BRSTM/BCSTM/BFSTM/DSP, FSB, Wwise, ATRAC3/9, XMA...), through libvgmstream (built in, see
+  Building). `VgmExtensions` (`src/vgmexts.nim`) is vgmstream's own list without its "common"
+  ones (wav, ogg, mp3: FFmpeg's, as foobar2000's component leaves them), those another format
+  here has (tracker modules, `.aud`, `.idx`, asf, ogv) and videos mpv plays with their picture
+  (`VgmVideoExtensions`: bik, smk, thp...). Folders gather `GameAudioExtensions`: that list
+  without `VgmNoScanExtensions`, names other files use too (svg, map, raw, res, nds, txth...),
+  which still play when opened. `nim c -r src/vgm.nim` lists what changed in vgmstream's list
+  after a new pin; `nim c -r src/vgm.nim FILE...` prints what vgmstream says of files.
+  A file opens as `mmpvgm://N` (`prepare`; a file vgmstream can't open goes to FFmpeg): a float
+  WAV stream (WAVE_FORMAT_EXTENSIBLE past stereo, with the usual speakers when vgmstream gives
+  none: 4 channels as quad, two stereo pairs as games layer them; FFmpeg's guess put the second
+  pair in the middle), rendered by libvgmstream as mpv reads it, as long as it plays: the loop
+  `gameLoopCount` times, a `gameFadeSeconds` fade `gameFadeDelay` after it, or straight through
+  with `gameIgnoreLoops` (Options > Game Audio, foobar2000's defaults: 2 loops, 10 s; applied
+  from the next file, `setLoops`). Seeks are vgmstream's own, to the sample (`tmp/vgm/seektest.nim`:
+  any spot reads the same bytes as reading through). The pinned API (1.1.0) doesn't clear its
+  end flag on a seek, so a seek after the end resets it first. The same unchanged entry keeps
+  its slot (queueGapless asks every 0.25 s); gapless, reverse play and Ping-Pong take it like a
+  file. The waveform and ReplayGain read the same stream (`renderOpen`), loops and fade too.
+  A file with several songs in it (banks: FSB, AWB, XWB...) becomes an entry per song,
+  `<file>#<n>` (`withSubsongs` in `expandPaths`, probing each file: ~1 ms), titled by the song's
+  name or `<file name> #<n>`; `vgmFile` is the file behind one. The playlist's prober, the
+  Library and Properties take vgmstream's facts (length with loops, codec, layout, loop points),
+  not FFmpeg's: it misreads some (`.aax` as Audible's, looped files at their raw length). Tags
+  go to `.m2c` files (one per song). Windows' Formats page offers `AssocGameAudioExtensions`;
+  Linux's lists them only with Show all types, as almost none has a MIME type (`.awb` is
+  AMR-WB's): the player's own, made for it (see Options ▸ Formats).
 - MIDI chart: the tracker chart, fed by `src/midichart.nim` instead of libopenmpt (`TrackerSong`
   with `cellsOf`, `patRows`, `patBeats`, `labels`, `info`; the header tells bars and rows).
   Each bar is a pattern and each 16th note a row (16th triplets when clearly more notes start on
@@ -751,7 +802,7 @@ it held, to commit.
   the selection, `tagtab`, `tagset FIELD value`, `tagpattern`, `tagfill`, `tagnumber`,
   `tagdetail i`, `tagapply`, `tagok`, and `tagdump` (every file's fields and the player's state).
 - Majestic Meta Container (`.m2c`, `src/m2c.nim`): tags for files whose own can't be written
-  (Westwood `.aud`, MIDI, tracker modules even though TagLib reads them, whatever TagLib can't
+  (Westwood `.aud`, MIDI, tracker modules even though TagLib reads them, game audio, whatever TagLib can't
   open, and every file without TagLib: `keepsNoTags` in `src/m2c.nim`), in a
   file in the m2c subfolder of their folder: `<folder>/m2c/<file name>.m2c` for
   `<folder>/<file name>` (`sidePath`).
@@ -1233,6 +1284,7 @@ it held, to commit.
 | `src/modstream.nim` | A module played through libopenmpt as a WAV stream mpv reads, for pitch shift and unstretched samples |
 | `src/midistream.nim`, `src/fluidsynth.nim` | MIDI files played through FluidSynth as a WAV stream mpv reads; the SoundFont lookup |
 | `src/wsaud.nim` | Westwood .aud: IMA ADPCM decoded from the start into a WAV stream mpv reads (seeks at full loudness), true lengths |
+| `src/vgm.nim`, `src/vgmexts.nim` | Game audio through vgmstream (built in): a WAV stream mpv reads, looped and faded; songs of a bank as entries; its extensions |
 | `src/rgscan.nim` | ReplayGain measured (ffmpeg decoding, BS.1770 loudness on a thread) and written to the selected files' tags |
 | `src/tagedit.nim` | Tags read and written through TagLib's C bindings (loaded at run time) |
 | `src/cue.nim` | Cue sheets: parsed, their audio file found, tracks as playlist entries played through EDL |

@@ -32,7 +32,7 @@ BIN=majestic-media-player
 # a desktop may have none of them) and the GPU drivers.
 RUNTIME_PKGS=(mpv libopenmpt taglib dbus libwebp ffmpeg curl mesa vulkan-radeon vulkan-intel
               vulkan-icd-loader intel-media-driver libglvnd)
-BUILD_PKGS=(base-devel git nim libx11 libxrandr file patchelf strace xorg-server-xvfb meson)
+BUILD_PKGS=(base-devel git nim libx11 libxrandr file patchelf strace xorg-server-xvfb meson cmake)
 # Arch's libpipewire, rebuilt from the same version's source with
 # patches/pipewire.patch (upstream's 2aee8b4, in no release yet): without a
 # PipeWire to connect to (no sound server, as in CI's containers), mpv's
@@ -258,6 +258,7 @@ stage() {
   cp "$a/appimage/README.txt" "$dest/README.txt"
   cp "$a/IBM-Plex-OFL.txt" "$dest/"
   cp "$a/AVS-Nullsoft-BSD.txt" "$dest/"
+  cp "$a/vgmstream.txt" "$a/CELT.txt" "$dest/"  # built into the program (tools/vgmstream.sh)
   cp "$ROOT/LICENSE" "$dest/Majestic-Media-Player.txt"
   cp -r "$a/appimage" "$dest/appimage"
   rm "$dest/appimage/README.txt"

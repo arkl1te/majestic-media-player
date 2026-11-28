@@ -2,6 +2,8 @@
 
 import std/[os, strutils, tables, sequtils, math, algorithm, times]
 import jsony, crunchy/sha256
+import vgmexts
+export vgmexts
 
 const DefaultGroupPattern* = "%artist% - [%year% - ]%album%"
   ## the playlist's groups: the year only when the file has one
@@ -179,6 +181,8 @@ type
     screenshotDir*: string = ""    # "" = ~/Pictures (or home)
     screenshotNoAsk*: bool = false # save straight into screenshotDir
     openDir*: string = ""          # "" = the playing file's folder, else lastDir
+    assocShowAll*: bool = false    # Options > Formats lists every type the player opens,
+                                   # those the MIME database lacks too (given its own)
     mkvpropedit*: string = ""      # "" = found automatically (mkvtoolnix.findMkvpropedit)
     ytdlp*: string = ""            # "" = found automatically (ytdlp.findYtdlp)
     # Options > Player > Keys
@@ -246,6 +250,11 @@ type
                                    # preset cycling switches to
     soundFont*: string = ""        # the SoundFont MIDI files play with when their folder
                                    # has none (midistream.soundFontFor)
+    gameLoopCount*: float = 2      # Options > Game Audio: times a game song's loop plays
+                                   # (vgmstream), then
+    gameFadeSeconds*: float = 10   # this long a fade out,
+    gameFadeDelay*: float = 0      # this long after the last loop;
+    gameIgnoreLoops*: bool = false # played straight through instead, its loop points ignored
     trackerPitch*: float = 0       # the tracker button's pitch shift, semitones
     trackerStretch*: bool = true   # samples stretched with the speed (mpv's time
                                    # stretching); off, they play as written, only the
@@ -1064,8 +1073,25 @@ const MidiExtensions* = [
   ## standard MIDI files, RIFF-wrapped ones, karaoke files, HMI and XMI songs.
   "mid", "midi", "rmi", "kar", "hmi", "xmi"]
 
+const GameAudioExtensions* = block:
+  ## Game audio (vgmstream) a folder's files are gathered with: VgmExtensions
+  ## but the names other files use too (VgmNoScanExtensions).
+  var s: seq[string]
+  for e in VgmExtensions:
+    if e notin VgmNoScanExtensions: s.add e
+  s
+
+const AssocGameAudioExtensions* = [
+  ## The game audio types offered in File Associations (on Windows: the
+  ## desktop's MIME database has none of them): the common ones.
+  "adx", "hca", "brstm", "bcstm", "bfstm", "bwav", "dsp", "at3", "at9", "fsb", "wem",
+  "xwb", "awb", "acb", "xma", "msf", "vag", "ads", "nus3audio", "lopus", "txtp"]
+
+static:
+  for e in AssocGameAudioExtensions: doAssert e in GameAudioExtensions, e
+
 const MediaExtensions* = @VideoExtensions & @AudioExtensions & @TrackerExtensions &
-  @MidiExtensions
+  @MidiExtensions & GameAudioExtensions
 
 const SubtitleExtensions* = ["srt", "ass", "ssa", "vtt", "sub", "sup", "idx", "smi"]
 

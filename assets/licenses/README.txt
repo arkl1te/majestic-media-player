@@ -51,6 +51,23 @@ Includes: LLVM 23.1.2 (85ac560262434c9ccfc0c183ec22d4138ed647fb), Apache-2.0 wit
           LLVM exceptions (LLVM.txt). Source: https://github.com/llvm/llvm-project
 
 
+Game audio inside majestic-media-player.exe: vgmstream, and its codec DLLs
+--------------------------------------------------------------------------
+vgmstream (release r2168) is built into the program: ISC-style license
+(vgmstream.txt; it also covers the decoders vgmstream carries in its source).
+Source: https://github.com/vgmstream/vgmstream/tree/r2168
+Its codecs are the DLLs vgmstream's repository ships for Windows, unchanged,
+from its ext_libs/dll-x64 at that release (built as its doc/BUILD-LIB.md says):
+  libmpg123-0.dll              mpg123: GNU LGPL 2.1 (libmpv/ffmpeg has the LGPL text)
+  libvorbis.dll                libogg and libvorbis: BSD-3-Clause (libmpv/ogg, libmpv/vorbis)
+  avcodec-vgmstream-63.dll, avformat-vgmstream-63.dll, avutil-vgmstream-61.dll,
+  swresample-vgmstream-7.dll   FFmpeg, built for vgmstream: GNU LGPL 2.1 or later
+                               (libmpv/ffmpeg)
+  libcelt-0061.dll, libcelt-0110.dll  CELT 0.6.1 and 0.11.0: BSD-3-Clause (CELT.txt)
+  libspeex-1.dll               speex: BSD-3-Clause (libmpv/speex)
+Sources: https://github.com/vgmstream/vgmstream/tree/r2168/ext_libs and the
+projects' own (doc/BUILD-LIB.md there names each version and how it was built).
+
 Fonts inside majestic-media-player.exe
 --------------------------------------
 IBM Plex Sans and IBM Plex Mono, SIL Open Font License 1.1 (IBM-Plex-OFL.txt).

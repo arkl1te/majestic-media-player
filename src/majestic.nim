@@ -12,7 +12,7 @@ import appimage, mpv, videogl, xwin, config, dialogs, theme, ui, menutree, playe
   globalkeys
 from coverart import pictures
 from assoc import loadAssocItems, updateRegistration
-import wsaud, m2c
+import wsaud, m2c, vgm
 from folderpics import formatTitle, fileFields
 from std/uri import encodeUrl, decodeUrl, parseUri, decodeQuery, UriParseError
 when defined(posix): from std/posix import access, W_OK
@@ -37,6 +37,7 @@ const
   TypesSize = ivec2(600, 600)   ## Options > Libraries > Custom...
   NewPlayerArg = "--new-player" ## files opened in a player of their own, never handed to a running one
   RenameSize = ivec2(400, 178)
+  JumpSize = ivec2(340, 120)
   CommandsSize = ivec2(880, 560)
   YtdlpSize = ivec2(460, 176)
   EmbedSize = ivec2(460, 176)
@@ -129,7 +130,7 @@ type
 
   Overlay = enum
     ovNone, ovOptions, ovProperties, ovShortcuts, ovAbout, ovRename, ovCommands, ovSync,
-    ovYtdlp, ovEmbed, ovUpdate, ovTags, ovPalette, ovConfirm
+    ovYtdlp, ovEmbed, ovUpdate, ovTags, ovPalette, ovConfirm, ovJumpTo
 
   YtMode = enum
     ymInstall, ymUpdate, ymBusy, ymFailed  ## what the yt-dlp window asks or shows
@@ -595,6 +596,11 @@ type
     renPlaceholder: string    ## its default label, shown when renText is empty
     renOrigPos: float         ## playback position when opened, back to on Cancel
     renSeeked: bool           ## Preview moved playback since it opened
+    jmpWin: Window            ## Play > Jump To..., created on first use
+    jmpSk: Silky
+    jmpUi: Ui
+    jmpText: string           ## its Time field
+    jmpBad: bool              ## what was typed isn't a time (shown till it's edited)
     embWin: Window            ## Embed as MKV Chapters confirmation, created on first use
     embSk: Silky
     embUi: Ui
@@ -945,6 +951,10 @@ type
     lookLast: Vec2            ## pointer position the drag last turned from
     osdMsg: string            ## OSD message drawn by us over a 360° view
     osdUntil: float
+    osdLast: string           ## the OSD message last shown, whichever draws it
+    osdAt, osdEnds: float     ## when it was shown, and when it goes
+    seenState: string         ## playState's text the last time stateOsd looked
+    statusAway: bool          ## the status bar is out of sight (frame)
     osdLayer: OsdLayer        ## draws the OSD over the whole video frame
     osdFlag: bool             ## the OSD layer asked for a redraw
     osdApart: bool            ## the OSD is drawn by osdLayer now
@@ -1058,6 +1068,7 @@ type
     flexScale: float32        ## and the UI scaling then
     ownW: int32               ## the width Majestic itself asked the window for
     ownUntil: float           ## while that's on its way (resizes then don't flex)
+    barsAt: float             ## when Ctrl+2 / Ctrl+Shift+2 last stepped (cycleBars)
     maxPanelW: float32        ## the side column's width while maximized (0: not
                               ## maximized; cfg.playlistWidth is the normal window's)
     flexFrom: float           ## cfg.playlistWidth before the last flex,
@@ -1250,27 +1261,33 @@ proc ownOsd(a: App): bool =
   ## open) there's nothing to draw it in: the app shows the message instead.
   a.player.isSpherical or not a.player.hasVideo
 
-proc osd(a: App, msg: string, secs = 1.5) =
+proc osd(a: App, msg: string, secs = 1.5, redraw = true) =
+  ## redraw false: no frames drawn just to take it away when it goes, for a
+  ## message shown again before it does (stateOsd).
   a.updateOsdApart()  # the transform may have just changed
+  (a.osdLast, a.osdAt) = (msg, now())
+  a.osdEnds = a.osdAt + secs
   if a.ownOsd:
     if a.cfg.showOsd:
       a.osdMsg = msg
       a.osdUntil = now() + secs
-      a.dirtyUntil = max(a.dirtyUntil, a.osdUntil + 0.1)
+      a.dirtyUntil = max(a.dirtyUntil, (if redraw: a.osdUntil else: now()) + 0.1)
   elif a.osdApart:
     a.osdLayer.h.commandAsync("show-text", msg, $int(secs * 1000))
   else:
     a.player.osd(msg, secs)
 
 proc fileTitle(path: string): string =
-  ## The file's name, or a cue track's title.
+  ## The file's name, a cue track's title, or a game audio file's song's.
   let t = path.cueTitle
-  if t.len > 0: t else: path.extractFilename
+  if t.len > 0: return t
+  let s = path.subsongTitle
+  if s.len > 0: s else: path.extractFilename
 
 proc entryExists(path: string): bool =
   ## A playlist entry that still plays: a link, a file there, a cue track
-  ## whose sheet and audio file are there.
-  path.contains("://") or fileExists(path) or path.cueEntryExists
+  ## whose sheet and audio file are there, a song in a game audio file.
+  path.contains("://") or fileExists(path) or path.cueEntryExists or vgm.entryExists(path)
 
 proc seekBarH(a: App): float32 =
   ## The seek bar's height: taller with its waveform, as dragged by its top
@@ -1559,10 +1576,15 @@ proc cycleBars(a: App, dir: int) =
   ## Ctrl+2 / Ctrl+Shift+2: steps through the 8 show/hide combinations of
   ## the seek bar, controls and status bar. Forward counts down in binary
   ## (seek bar the high bit) from all three shown to none, so the status bar
-  ## goes first; back counts up. The video keeps its size.
+  ## goes first; back counts up. After BarsCycleIdle seconds without a step,
+  ## the next one returns to the default (all three shown) instead. The video
+  ## keeps its size.
+  const BarsCycleIdle = 3.0
   let cur = (if a.cfg.showSeekBar: 4 else: 0) or (if a.cfg.showControls: 2 else: 0) or
             (if a.cfg.showStatus: 1 else: 0)
-  let nxt = (cur - dir + 8) mod 8
+  let t = now()
+  let nxt = if cur != 7 and t - a.barsAt > BarsCycleIdle: 7 else: (cur - dir + 8) mod 8
+  a.barsAt = t
   let before = a.bottomHeight
   a.cfg.showSeekBar = (nxt and 4) != 0
   a.cfg.showControls = (nxt and 2) != 0
@@ -2727,6 +2749,7 @@ proc playIndex(a: App, i: int, start = -1.0) =
   let at = if a.resumedAt > 0 or not path.isWebLink: a.resumedAt else: path.linkStart
   let part = s.chainAt(at)
   let aud = if path.isAudFile: wsaud.prepare(path) else: ""
+  let game = if path.vgmFile.isVgmPath: vgm.prepare(path) else: ""
   # A remembered time of a file whose length is only found as it opens: it
   # goes should the file prove too short for one (Player.resumed).
   (a.player.resumed, a.player.resumeMin) = (start < 0 and a.resumedAt > 0, a.resumeMin)
@@ -2764,6 +2787,12 @@ proc playIndex(a: App, i: int, start = -1.0) =
     a.ytWatch = false
     a.player.load(path, a.resumedAt, if a.backwardReady: dmThreadless else: dmAhead,
       opts = "force-media-title=" & quoted(path.fileTitle), source = aud)
+  elif game.len > 0:
+    # Game audio, through vgmstream: its loop played over, then faded out
+    # (Options > Game Audio). One it can't play, FFmpeg tries.
+    a.ytWatch = false
+    a.player.load(path, a.resumedAt, if a.backwardReady: dmThreadless else: dmAhead,
+      opts = "force-media-title=" & quoted(path.fileTitle), source = game)
   else:
     a.ytWatch = false
     # Sound alone turns around itself, read in mpv's core (DemuxMode); a
@@ -2784,8 +2813,8 @@ proc expandPaths(paths: seq[string]): seq[string] =
   for p in paths:
     if dirExists(p): files.add mediaFilesIn(p, isMediaFile)
     elif p.contains("://"): files.add p.withoutTracking
-    elif fileExists(p) or p.cueEntryExists: files.add p
-  withCueTracks(files)
+    elif fileExists(p) or p.cueEntryExists or vgm.entryExists(p): files.add p
+  withSubsongs(withCueTracks(files))
 
 proc openPaths(a: App, paths: seq[string]): bool {.discardable.} =
   if a.editLocked: return
@@ -2922,7 +2951,7 @@ proc copyToClipboard(a: App) =
   ## The opened file goes on the clipboard as a file (text/uri-list), so a
   ## file manager pastes the file itself (a cue track's album file); streams
   ## go as their URL.
-  let path = a.player.path.cueFile
+  let path = a.player.path.vgmFile.cueFile
   if not a.player.loaded or path.len == 0: return
   when defined(windows):
     if not path.contains("://"):
@@ -3430,10 +3459,11 @@ proc goToEnd(a: App) =
   a.seekTo(p.duration)
 
 proc folderNeighbor(a: App, dir: int): string =
-  if a.player.path.len == 0 or not fileExists(a.player.path): return
-  let files = mediaFilesIn(a.player.path.parentDir, isMediaFile)
-  let i = files.find(a.player.path.absolutePath)
-  let j = (if i < 0: files.find(a.player.path) else: i) + dir
+  let path = a.player.path.vgmFile  # a game audio file's song: the file's neighbors
+  if path.len == 0 or not fileExists(path): return
+  let files = mediaFilesIn(path.parentDir, isMediaFile)
+  let i = files.find(path.absolutePath)
+  let j = (if i < 0: files.find(path) else: i) + dir
   if j >= 0 and j < files.len: files[j] else: ""
 
 proc playFolderFile(a: App, f: string) =
@@ -3487,7 +3517,7 @@ proc mediaUrl(path: string): string =
 proc mediaState(a: App): MediaState =
   let p = a.player
   result = MediaState(rate: p.speed, volume: p.volume / 100, position: p.timePos,
-    duration: p.duration, url: p.path.cueFile.mediaUrl,
+    duration: p.duration, url: p.path.vgmFile.cueFile.mediaUrl,
     # As the Controls bar's buttons.
     canPlay: p.loaded or a.cfg.recentFiles.len > 0, canPause: p.loaded,
     canSeek: p.loaded and p.duration > 0)
@@ -4005,6 +4035,7 @@ proc waveSource(a: App): WaveSource =
     if i >= 0:
       let (start, length) = sheet.span(i)
       (result.file, result.start, result.length) = (sheet.audio, start, max(0.0, length))
+  elif p.source.startsWith("mmpvgm://"): (result.file, result.game) = (p.path, true)
   else: result.file = p.path
 
 proc waveLink(a: App) =
@@ -4314,6 +4345,7 @@ proc gaplessFile(path: string): bool =
   ## audio file on disk (not MIDI or a module, played through streams of
   ## their own, or a link).
   if path.isCueEntry: return path.cueSource.len > 0
+  if path.vgmFile.isVgmPath: return vgm.entryExists(path) or fileExists(path)
   not path.contains("://") and fileExists(path) and
     path.splitFile.ext.toLowerAscii.strip(chars = {'.'}) in AudioExtensions
 
@@ -4357,12 +4389,15 @@ proc queueGapless(a: App) =
   a.gapCheckAt = now() + 0.25
   let t = a.gaplessTarget
   let aud = if t.path.isAudFile: wsaud.prepare(t.path) else: ""
+  let game = if t.path.vgmFile.isVgmPath: vgm.prepare(t.path) else: ""
   p.resumeMin = a.resumeMin  # its start remembered: see Player.resumed
   if t.path.isCueEntry:
     p.queueNext(t.path, t.start, "force-media-title=" & quoted(t.path.fileTitle), t.path.cueSource,
       resumed = true)
   elif aud.len > 0:
     p.queueNext(t.path, t.start, "force-media-title=" & quoted(t.path.fileTitle), aud, resumed = true)
+  elif game.len > 0:
+    p.queueNext(t.path, t.start, "force-media-title=" & quoted(t.path.fileTitle), game, resumed = true)
   else: p.queueNext(t.path, t.start, resumed = true)
   if p.nextPath == t.path: a.gapNext = t
 
@@ -5685,7 +5720,8 @@ proc pingPong(a: App) =
   # it opens again read in mpv's core, as such files open from now on.
   if a.backwardReady and not a.synced and p.loaded and p.demux == dmAhead and
      not a.reopening and not p.path.contains("://") and p.noVideoTrack and
-     (p.source.len == 0 or p.path.isCueEntry or p.path.isAudFile):
+     (p.source.len == 0 or p.path.isCueEntry or p.path.isAudFile or
+      p.source.startsWith("mmpvgm://")):
     a.reopenHere(dmThreadless)
   if not on: return
   let pos = p.timePos
@@ -7650,7 +7686,8 @@ proc setFollowOf(a: App, pid: int, offset: float, loop: bool) =
 proc startDir(a: App): string =
   let custom = a.cfg.openDir.expandPath  # Options > Player > Paths
   if custom.len > 0 and dirExists(custom): custom
-  elif a.player.path.len > 0 and fileExists(a.player.path.cueFile): a.player.path.cueFile.parentDir
+  elif a.player.path.len > 0 and fileExists(a.player.path.vgmFile.cueFile):
+    a.player.path.vgmFile.cueFile.parentDir
   elif a.cfg.lastDir.len > 0 and dirExists(a.cfg.lastDir): a.cfg.lastDir
   else: getHomeDir()
 
@@ -7666,6 +7703,7 @@ proc openFileDialog(a: App) =
   a.ask(dkOpenFiles, "open", "Open File", exts = @MediaExtensions & "cue",
     filterName = "Media files", extraFilters = @[("Tracker modules", @TrackerExtensions),
                                                  ("MIDI files", @MidiExtensions),
+                                                 ("Game audio", @VgmExtensions),
                                                  ("Cue sheets", @["cue"])])
 
 proc screenshot(a: App) =
@@ -7676,15 +7714,12 @@ proc screenshot(a: App) =
   if a.cfg.screenshotNoAsk:
     var p = dir / &"{base}_{stamp}.png"
     var n = 2
-    while fileExists(p):
+    while fileExists(p) or shotPending(p):  # or one taken just before, still being written
       p = dir / &"{base}_{stamp}_{n}.png"
       inc n
     try: createDir(dir)
     except OSError: discard
-    if a.player.h.command("screenshot-to-file", p, "video") >= 0:
-      a.osd("Screenshot saved: " & p.extractFilename)
-    else:
-      a.osd("Screenshot failed")
+    a.player.saveShot(p)  # reportShots says how it went
     return
   a.ask(dkSaveFile, "screenshot", "Save Screenshot",
     dir / &"{base}_{stamp}.png", @["png", "jpg", "webp"], "Images")
@@ -7949,7 +7984,7 @@ proc playlistEntries(a: App): seq[PlaylistEntry] =
     let d = if f in a.mediaInfo and a.mediaInfo[f].duration > 0: a.mediaInfo[f].duration
             else: -1.0
     let title = if f.contains("://"): a.linkTitles.getOrDefault(f, f)
-                elif f.isCueEntry: f.fileTitle
+                elif f.isCueEntry or f.isSubsongEntry: f.fileTitle
                 else: f.splitFile.name
     result.add PlaylistEntry(path: (if f.contains("://"): f else: f.absolutePath),
                              title: title, duration: d)
@@ -8086,10 +8121,13 @@ proc handleDialogResult(a: App, purpose: string, paths: seq[string]) =
   of "screenshot":
     var p = paths[0]
     if p.splitFile.ext.len == 0: p.add ".png"
-    if a.player.h.command("screenshot-to-file", p, "video") >= 0:
-      a.osd("Screenshot saved: " & p.extractFilename)
-    else:
-      a.osd("Screenshot failed")
+    a.player.saveShot(p)  # reportShots says how it went
+
+proc reportShots(a: App) =
+  ## Says how the screenshots mpv has finished went (Player.saveShot).
+  for s in shotsSaved:
+    a.osd(if s.ok: "Screenshot saved: " & s.file.extractFilename else: "Screenshot failed")
+  shotsSaved.setLen 0
 
 proc pollDialog(a: App) =
   if a.dialog == nil: return
@@ -8105,7 +8143,7 @@ proc pollDialog(a: App) =
 proc gatherProperties(a: App) =
   ## MediaInfo-style report, plus how this player is decoding the file.
   let h = a.player.h
-  a.props = gatherMediaInfo(h, a.player.path.cueFile)
+  a.props = gatherMediaInfo(h, a.player.path.cueFile)  # a game audio song's entry as it is
   a.propScroll = 0
   var p = InfoSection(title: "Playback")
   template add(k, v: string) =
@@ -8152,6 +8190,8 @@ proc applyOsd(a: App) =
 proc syncSettings(a: App) =
   ## Pushes the player-facing options to mpv (and the title) when they change.
   let c = a.cfg
+  vgm.setLoops(GameLoops(count: c.gameLoopCount, fade: c.gameFadeSeconds, delay: c.gameFadeDelay,
+                         ignore: c.gameIgnoreLoops))
   let key = &"{c.showOsd}|{c.osdTimestamp}|{c.showMillis}|{c.showRemaining}|{c.showFrames}|{c.subLangs}|{c.audioLangs}|{c.subDelay}|{a.subs.delay}|" &
     &"{c.subPaths}|{c.titleFullPath}|{c.titleUseMediaTitle}|{c.subFont}|{c.subBold}|{c.subItalic}|" &
     &"{c.subSize}|{c.subSpacing}|{c.subLineSpacing}|{c.subColor}|{c.subOpacity}|{c.subOutlineSize}|{c.subOutlineColor}|" &
@@ -8325,14 +8365,14 @@ proc applyUiScale(a: App) =
   discard a.rememberAvsWinSize()  # at the old scale
   let (img, atlas) = buildAtlas(s)
   (a.atlasImg, a.atlas) = (img, atlas)
-  for sk in [a.sk, a.optSk, a.renSk, a.cmdSk, a.pickSk, a.syncSk, a.ytSk, a.embSk, a.cfmSk, a.upSk, a.eqSk,
+  for sk in [a.sk, a.optSk, a.renSk, a.jmpSk, a.cmdSk, a.pickSk, a.syncSk, a.ytSk, a.embSk, a.cfmSk, a.upSk, a.eqSk,
              a.tagSk, a.avsSk, a.typesSk]:
     if sk == nil: continue
     (sk.image, sk.atlas, sk.builder) = (img, atlas, AtlasBuilder(nil))
     sk.uiScale = s
     sk.atlasScale = s
     sk.uploadAtlas()
-  for (w, size) in [(a.optWin, OptionsSize), (a.renWin, RenameSize), (a.cmdWin, CommandsSize),
+  for (w, size) in [(a.optWin, OptionsSize), (a.renWin, RenameSize), (a.jmpWin, JumpSize), (a.cmdWin, CommandsSize),
                     (a.syncWin, SyncSize), (a.ytWin, YtdlpSize), (a.embWin, EmbedSize),
                     (a.cfmWin, a.cfmSize),
                     (a.tagWin, TagSize),
@@ -8386,6 +8426,39 @@ proc closeRename(a: App, keep = false) =
   if a.renWin.visible:
     a.renWin.visible = false
     a.window.activate()
+
+proc showJumpTo(a: App) =
+  ## Opens the Jump To dialog, its Time field the current position, all of
+  ## it selected so typing replaces it.
+  if not a.player.loaded: return
+  a.menus.close()
+  a.jmpText = fmtTime(a.player.timePos, true, a.player.duration)
+  a.jmpBad = false
+  if a.jmpWin == nil:
+    (a.jmpWin, a.jmpSk, a.jmpUi) = a.newDialogWindow("Jump To", JumpSize)
+  a.jmpUi.focusId = "jmp-time"
+  a.jmpUi.focusFresh = true
+  a.showDialog(a.jmpWin, JumpSize)
+  a.overlay = ovJumpTo
+
+proc closeJumpTo(a: App) =
+  a.jmpUi.focusId = ""
+  a.overlay = ovNone
+  if a.jmpWin.visible:
+    a.jmpWin.visible = false
+    a.window.activate()
+
+proc jumpTo(a: App, text: string): bool =
+  ## Jumps to the time typed, as parseTime reads it (past the end: the end).
+  ## False when it isn't one.
+  var t: float
+  try: t = parseTime(text)
+  except ValueError: return false
+  let p = a.player
+  if p.duration > 0: t = min(t, p.duration)
+  a.seekTo(t)
+  a.osd("Jump To: " & fmtTime(t, false, p.duration))
+  true
 
 # --- Embed As MKV Chapters ---------------------------------------------------
 # The current file's bookmarks written into it as chapters by mkvpropedit
@@ -9663,6 +9736,7 @@ proc closeDialogs(a: App) =
   case a.overlay
   of ovOptions: a.closeOptions(false)
   of ovRename: a.closeRename()
+  of ovJumpTo: a.closeJumpTo()
   of ovCommands: a.closeCommands()
   of ovSync: a.closeSyncProps()
   of ovTags: a.closeTagProps()
@@ -11389,6 +11463,7 @@ proc recentName(a: App, path: string): string =
   if path.isCueEntry:
     let album = path.cueTrack.sheet.title
     return if album.len > 0: path.fileTitle & " (" & album & ")" else: path.fileTitle
+  if path.isSubsongEntry: return path.fileTitle & " (" & path.vgmFile.extractFilename & ")"
   if not path.isWebLink: return path.extractFilename
   var title = a.linkTitles.getOrDefault(path, a.cfg.recentTitles.getOrDefault(path))
   if title.len == 0: title = a.saved.lookup(path).title
@@ -11587,6 +11662,7 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
     action = proc () = a.changeRate(1))
   play.item(&"Slow Down (-{a.cfg.rateStep:g}x)", k(kaSlower), enabled = loaded,
     action = proc () = a.changeRate(-1))
+  play.item("Jump To...", k(kaJumpTo), enabled = loaded, action = proc () = a.showJumpTo())
   let rep = play.sub("Repeat")
   rep.check("Enabled", k(kaRepeatForever), cfg.repeatForever, action = proc () =
     a.toggleRepeat())
@@ -12143,7 +12219,8 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
         a.ask(dkOpenFiles, "pladd", "Add Media File", exts = @MediaExtensions & "cue",
           filterName = "Media files",
           extraFilters = @[("Tracker modules", @TrackerExtensions),
-                           ("MIDI files", @MidiExtensions), ("Cue sheets", @["cue"])]))
+                           ("MIDI files", @MidiExtensions), ("Game audio", @VgmExtensions),
+                           ("Cue sheets", @["cue"])]))
       replayGainSub()
       pl.sep()
     pl.item("Remove From List", k(kaRemoveFromPlaylist), enabled = hasSel and edit, action = proc () =
@@ -13207,6 +13284,7 @@ proc runAction(a: App, act: KeyAction) =
   of kaFrameBack: a.frameStep(false)
   of kaFaster: a.changeRate(1)
   of kaSlower: a.changeRate(-1)
+  of kaJumpTo: a.showJumpTo()
   of kaRepeatForever: a.runMenuPath(@["Play", "Repeat", "Enabled"])
   of kaRepeatPingPong: a.runMenuPath(@["Play", "Repeat", "Ping-Pong"])
   of kaVolumeUp: a.volumeStep(true)
@@ -13607,7 +13685,7 @@ proc handleKeys(a: App) =
     # A text field being edited takes Escape itself.
     if a.overlay == ovOptions: a.closeOptions(false)
     elif a.overlay == ovRename: a.closeRename()
-    elif a.overlay in {ovCommands, ovSync, ovYtdlp, ovEmbed, ovConfirm, ovUpdate, ovTags}: discard  # their windows handle Escape
+    elif a.overlay in {ovCommands, ovSync, ovYtdlp, ovEmbed, ovConfirm, ovUpdate, ovTags, ovJumpTo}: discard  # their windows handle Escape
     elif a.overlay != ovNone: a.overlay = ovNone
     elif a.menus.isOpen: a.menus.close()
     elif a.tkOpen: a.setTrackerPanel(false)
@@ -15596,6 +15674,49 @@ proc keyHintBar(a: App, r: Rect, groups: seq[seq[KeyHint]]) =
     ui.rect(rect(clip.x + clip.w, r.y + 6, 1, r.h - 12), colBorder)
     ui.icon("arrow16", vec2(r.x + r.w - (Pad + ArrowW) / 2, r.y + r.h / 2), colAccent)
 
+proc busyStatus(a: App): string =
+  ## Work the status bar says instead of the player's state: yt-dlp or
+  ## MKVToolNix got, an update downloaded. Empty when there's none.
+  if a.ytStatus.len > 0: a.ytStatus
+  elif a.mkvStatus.len > 0: a.mkvStatus
+  else: a.upStatus
+
+proc playState(a: App): tuple[text: string, waiting: bool] =
+  ## The player's state, as the status bar says it when nothing's busy
+  ## (busyStatus): Playing, Paused, Stopped... waiting: the file isn't
+  ## playing yet, still on its way (opening, buffering).
+  let p = a.player
+  if p.opening: ("Opening...", true)
+  elif not p.loaded or p.stopped: ("Stopped", false)
+  elif p.paused and not a.padRunning: ("Paused", false)
+  elif p.buffering: ("Buffering", true)
+  else: ("Playing", false)
+
+proc stateOsd(a: App) =
+  ## With the status bar out of sight (hidden, or full screen's bottom
+  ## layout away), the OSD says its state as it changes: Playing, Paused...
+  ## While the file is on its way (opening, buffering, yt-dlp or MKVToolNix
+  ## got first), it stays up till it plays; then it goes as any message does.
+  const Secs = 1.5
+  let p = a.player
+  let busy = a.busyStatus
+  # Busy with something else during playback: the status bar's business.
+  let (s, waiting) = if busy.len > 0 and (not p.loaded or p.stopped) and not p.opening: (busy & "...", true)
+                     else: a.playState
+  let prev = a.seenState
+  a.seenState = s
+  if not a.statusAway: return
+  let t = now()
+  if s != prev:
+    if prev.len == 0 and not waiting: return  # just started, with nothing to open
+    # A message shown with the change (Paused, Playing in reverse, Stopped
+    # after current) or one outlasting this one (an error) says more.
+    if t < a.osdEnds and a.osdLast != prev and (t - a.osdAt < 0.5 or a.osdEnds > t + Secs): return
+    a.osd(s, Secs, redraw = not waiting)
+  elif waiting and t >= a.osdEnds - (if a.osdLast == s: 0.5 else: 0):
+    # Shown again before it goes, or once whatever replaced it has gone.
+    a.osd(s, Secs, redraw = false)
+
 proc status(a: App, r: Rect) =
   let ui = a.ui
   let p = a.player
@@ -15616,17 +15737,8 @@ proc status(a: App, r: Rect) =
     elif p.hasRealVideo: "film16"
     else: "music16"
   ui.icon(fileIcon, vec2(r.x + 16, r.y + r.h / 2), if p.loaded: colAccent else: colTextDim)
-  let yt = if a.ytStatus.len > 0: a.ytStatus
-           elif a.mkvStatus.len > 0: a.mkvStatus
-           else: a.upStatus
-  let state =
-    if yt.len > 0: yt & "..."
-    elif p.opening: "Opening..."
-    elif not p.loaded: "Stopped"
-    elif p.stopped: "Stopped"
-    elif p.paused and not a.padRunning: "Paused"
-    elif p.buffering: "Buffering"
-    else: "Playing"
+  let yt = a.busyStatus
+  let state = if yt.len > 0: yt & "..." else: a.playState.text
   var sw = ui.textSize(state, FontSmall).x
   ui.textIn(state, rect(r.x + 30, r.y, sw + 4, r.h), colText, FontSmall)
   if yt.len == 0 and not p.opening and p.loaded and not p.stopped and p.cacheAhead >= 0:
@@ -16200,32 +16312,8 @@ proc playlistGroupRow(a: App, row: Rect, g: int, hov: bool) =
 
 proc plainBar(a: App, id: string, gutter: Rect, maxScroll: float32,
     scroll: var float32, grab: var (float32, float32), blocked = false) =
-  ## A plain scroll bar filling gutter, beside a list as high as gutter that
-  ## scrolls by up to maxScroll: drag its thumb, or click the track to jump
-  ## there. It lights up under the pointer. id: the ui's activeId while
-  ## dragged; grab: the pointer's y and scroll when that began; blocked: the
-  ## pointer is on something else there (an edge that resizes).
-  let ui = a.ui
-  let track = rect(gutter.x + 3, gutter.y + 3, gutter.w - 6, gutter.h - 6)
-  if track.h <= 0 or maxScroll <= 0: return
-  let thumbH = max(28'f32, track.h * gutter.h / (gutter.h + maxScroll)).min(track.h)
-  let span = track.h - thumbH
-  let over = ui.hover(gutter) and not blocked
-  if over and ui.pressed():
-    ui.consumeClick()
-    ui.activeId = id
-    let ty = track.y + span * scroll / maxScroll
-    if not (ui.mouse.y >= ty and ui.mouse.y <= ty + thumbH) and span > 0:
-      scroll = clamp((ui.mouse.y - track.y - thumbH / 2) / span * maxScroll, 0, maxScroll)
-    grab = (ui.mouse.y, scroll)
-  if ui.activeId == id and span > 0:
-    let (y0, s0) = grab
-    scroll = clamp(s0 + (ui.mouse.y - y0) / span * maxScroll, 0, maxScroll)
-  let ty = track.y + span * scroll / maxScroll
-  ui.pill(track, colPanelRaised, colPanelRaised)
-  let lit = ui.activeId == id or over
-  ui.pill(rect(track.x, ty, track.w, thumbH), if lit: colAccentHover else: colTextDisabled,
-    if lit: colAccent else: colTextDisabled)
+  ## ui.scrollBar in the main window.
+  a.ui.scrollBar(id, gutter, maxScroll, scroll, grab, blocked)
 
 proc playlistBar(a: App, gutter: Rect): float32 =
   ## Scroll bar beside the rows: drag the thumb, or click the track to jump
@@ -18941,6 +19029,76 @@ proc renderRename(a: App, shot: string) =
   elif esc or cancel:
     a.closeRename()
 
+proc renderJumpTo(a: App, shot: string) =
+  ## Draws the Jump To window: Enter does what Jump does, Escape what Cancel
+  ## does. Up/Down in the Time field (the wheel over it) step it a frame.
+  if a.overlay != ovJumpTo: return
+  let w = a.jmpWin
+  let ui = a.jmpUi
+  if w.closeRequested:
+    w.closeRequested = false
+    a.closeJumpTo()
+    return
+  if not a.player.loaded:  # closed under it
+    a.closeJumpTo()
+    return
+  let size = w.size
+  if size.x <= 0 or size.y <= 0: return
+  let enter = w.buttonPressed[KeyEnter] or w.buttonPressed[NumpadEnter]
+  let esc = w.buttonPressed[KeyEscape]
+  if not a.beginDialogDraw(w, a.jmpSk, size): return  # retried next frame
+  ui.beginFrame()
+  a.jmpSk.beginUi(w, size)
+  glViewport(0, 0, size.x, size.y)
+  glClearColor(colPanel.r.float32 / 255, colPanel.g.float32 / 255,
+    colPanel.b.float32 / 255, 1)
+  glClear(GL_COLOR_BUFFER_BIT)
+  let W = ui.size.x
+  let dur = a.player.duration
+  ui.textIn("Time", rect(16, 10, W - 32, 22), colTextDim, FontSmall)
+  let fr = rect(16, 34, W - 32, 28)
+  let ev = ui.textField("jmp-time", fr, a.jmpText, "HH:MM:SS")
+  if eeChanged in ev: a.jmpBad = false
+  ui.tip(fr, "HH:MM:SS, MM:SS or seconds, each with an optional fraction")
+  # A frame a step; without video, a tenth of a second.
+  let fps = a.frameRate(a.player.path)
+  let step = if fps > 0: 1 / fps else: 0.1
+  var delta = 0.0
+  if ui.focusId == "jmp-time":
+    if w.buttonPressed[KeyUp]: delta = step
+    if w.buttonPressed[KeyDown]: delta = -step
+  elif ui.hover(fr) and ui.scroll() != 0:
+    delta = if ui.scroll() < 0: step else: -step
+    ui.scrollConsumed = true
+  if delta != 0:
+    var t = a.player.timePos
+    try: t = parseTime(a.jmpText)
+    except ValueError: discard
+    t = clamp(t + delta, 0, if dur > 0: dur else: Inf)
+    a.jmpText = fmtTime(t, true, dur)
+    a.jmpBad = false
+    if ui.focusId == "jmp-time":
+      ui.selAnchor = 0
+      ui.caret = a.jmpText.len
+  if a.jmpBad:
+    ui.textIn("Not a time", rect(16, 82, W - 248, 22), colError, FontSmall)
+  let cancel = ui.textButton("jmp-cancel", rect(W - 224, 78, 100, 28), "Cancel")
+  let ok = ui.textButton("jmp-ok", rect(W - 116, 78, 100, 28), "Jump", primary = true)
+  ui.drawTooltip()
+  a.jmpSk.endUi()
+  ui.endFrame()
+  if shot.len > 0: dialogImage(size).writeFile(shot.changeFileExt("") & "-jumpto.png")
+  a.endDialogDraw(w, a.jmpSk, size)
+  if ok or enter:
+    if a.jumpTo(a.jmpText): a.closeJumpTo()
+    else:
+      a.jmpBad = true
+      # Back in the field, to type it again.
+      ui.focusId = "jmp-time"
+      ui.focusFresh = true
+  elif esc or cancel:
+    a.closeJumpTo()
+
 proc renderEmbed(a: App, shot: string) =
   ## Draws the Embed As MKV Chapters window: embed and keep the bookmarks,
   ## embed and clear them, or cancel. Enter keeps them.
@@ -19724,6 +19882,7 @@ proc shortcutColumns(a: App): array[2, seq[ShortcutGroup]] =
       ("Play / Pause", @[kaPlayPause], ""), ("Stop", @[kaStop], ""),
       ("Frame (sound only: samples) forward / back", @[kaFrameForward, kaFrameBack], ""),
       ("Fast-forward / slow down", @[kaFaster, kaSlower], "Shift+. / Shift+,"),
+      ("Jump to a time", @[kaJumpTo], ""),
       ("Repeat forever", @[kaRepeatForever], ""),
       ("Repeat ping-pong", @[kaRepeatPingPong], ""),
       ("Volume up / down", @[kaVolumeUp, kaVolumeDown], ""), ("Mute", @[kaMute], ""),
@@ -20126,6 +20285,7 @@ proc frame(a: App) =
     a.seekDragging or ui.activeId == "volume" or a.tkOpen or
     a.menus.contextOpen and a.ctxMenu in {cmQuality, cmReplayGain}  # over their buttons
   let bottomRect = rect(0, H - bottomH, W, bottomH)
+  a.statusAway = not (a.cfg.showStatus and bottomVisible)
   # The column right of the video: the playlist, the library under it, or
   # either alone.
   let sideRect =
@@ -20359,6 +20519,8 @@ proc frame(a: App) =
       if ui.pressed(): a.optWin.activate()
     of ovRename:
       if ui.pressed(): a.renWin.activate()
+    of ovJumpTo:
+      if ui.pressed(): a.jmpWin.activate()
     of ovCommands:
       if ui.pressed(): a.cmdWin.activate()
     of ovSync:
@@ -20475,6 +20637,7 @@ proc frame(a: App) =
       image.writeFile(shot.changeFileExt("") & &"-menu{level}.png"))
   a.renderOptions(shot)
   a.renderRename(shot)
+  a.renderJumpTo(shot)
   a.renderCommands(shot)
   a.renderPick(shot)
   a.renderSyncProps(shot)
@@ -20494,6 +20657,7 @@ proc keyUi(a: App): Ui =
   case a.overlay
   of ovOptions: a.optUi
   of ovRename: a.renUi
+  of ovJumpTo: a.jmpUi
   of ovCommands: a.cmdUi
   of ovSync: a.syncUi
   of ovTags: a.tagUi
@@ -20629,6 +20793,12 @@ proc runScriptStep(a: App, st: ScriptStep) =
   of "playdump": stderr.writeLine "play paused=", a.player.paused, " stopped=", a.player.stopped,
     " fullscreen=", a.fullscreen, " t=", a.player.timePos.formatFloat(ffDecimal, 2)
   of "pldump": stderr.writeLine "playlist ", a.plIndex, " ", $a.playlist.mapIt(it.extractFilename)
+  of "vgmdump":  # the file playing as a game audio stream (vgmstream) or not
+    let p = a.player
+    stderr.writeLine "vgm path=", p.path.extractFilename, " source=", p.source, " duration=",
+      p.duration.formatFloat(ffDecimal, 3), " t=", p.timePos.formatFloat(ffDecimal, 2),
+      " channels=", p.audioChannels, " rate=", p.audioRate, " title=", a.window.title,
+      " entry=", p.path.fileTitle
   of "gkdump": stderr.writeLine a.globalKeys.dump  # the global keys held, and how each fares
   of "plgroupdump":  # the playlist's groups as last drawn: text, first entry, count
     stderr.writeLine "plgroups ", $a.plGroups, " lines=", $a.plLines, " sel=", $a.plSelection
@@ -20950,6 +21120,17 @@ proc runScriptStep(a: App, st: ScriptStep) =
     let fps = a.frameRate(a.renPath)
     a.renMoveTo(a.renTime + parseFloat(arg) * (if fps > 0: 1 / fps else: 0.1))
   of "bmcancel": a.closeRename()
+  of "jumpto": a.showJumpTo()  # Play > Jump To...
+  of "jumptype":  # text: typed into Jump To's Time field, then Jump
+    a.jmpText = arg
+    a.jmpBad = false
+    if a.jumpTo(arg): a.closeJumpTo()
+    else: a.jmpBad = true
+  of "jumpdump": stderr.writeLine "jumpto open=", a.overlay == ovJumpTo, " text=", a.jmpText,
+    " bad=", a.jmpBad, " pos=", a.player.timePos
+  of "osddump": stderr.writeLine "osd last=", a.osdLast, " left=", formatFloat(a.osdEnds - now(), ffDecimal, 2),
+    " state=", a.seenState, " away=", a.statusAway, " own=", a.ownOsd,
+    " drawn=", a.ownOsd and now() < a.osdUntil and a.osdMsg.len > 0
   of "bmdump": stderr.writeLine "bm ", a.fileBookmarks.mapIt(it.time), " ren=", a.renTime,
     " text=", a.renTimeText, " pos=", a.player.timePos
   of "abloop":  # a b: sets both loop marks, starting the loop
@@ -21456,6 +21637,7 @@ proc main() =
     a.window.runeInputEnabled = true
     if a.optWin != nil: a.optWin.runeInputEnabled = true
     if a.renWin != nil: a.renWin.runeInputEnabled = true
+    if a.jmpWin != nil: a.jmpWin.runeInputEnabled = true
     if a.cmdWin != nil: a.cmdWin.runeInputEnabled = true
     if a.pickWin != nil: a.pickWin.runeInputEnabled = true
     if a.syncWin != nil: a.syncWin.runeInputEnabled = true
@@ -21520,6 +21702,7 @@ proc main() =
     a.preview.pollEvents()
     a.preview.releaseIdle()
     a.pollDialog()
+    a.reportShots()
     a.pollJobs()
     a.pollYtdlp()
     a.pollWebSave()
@@ -21635,7 +21818,7 @@ proc main() =
     # Ctrl, Shift and Alt held as a window gains focus, and their release.
     if now() - a.modSyncAt >= 0.03:
       a.modSyncAt = now()
-      for w in [a.window, a.optWin, a.renWin, a.cmdWin, a.pickWin, a.syncWin, a.ytWin, a.embWin,
+      for w in [a.window, a.optWin, a.renWin, a.jmpWin, a.cmdWin, a.pickWin, a.syncWin, a.ytWin, a.embWin,
                 a.cfmWin, a.upWin, a.eqWin, a.tagWin, a.avsWin, a.typesWin]:
         if w != nil and w.focused and w.syncModifiers():
           a.inputPending = true
@@ -21656,6 +21839,7 @@ proc main() =
     a.pollQuickCover()
     a.pollAnimCover()
     a.updateOsdApart()
+    a.stateOsd()
     let wantDraw = a.renderNow or a.lfDue or a.previewFlag or a.osdFlag or changed or t < a.dirtyUntil or
       t - lastFrame > 0.25 or a.dialog != nil and t - lastFrame > 0.1
     # Due video frames and input draw immediately (a skipped frame would lose
@@ -21680,7 +21864,7 @@ proc main() =
       stepping = true
       discard step()
       # Handled: the main loop mustn't handle it again once pollEvents returns.
-      for w in [a.window, a.optWin, a.renWin, a.cmdWin, a.pickWin, a.syncWin, a.ytWin, a.embWin,
+      for w in [a.window, a.optWin, a.renWin, a.jmpWin, a.cmdWin, a.pickWin, a.syncWin, a.ytWin, a.embWin,
                 a.cfmWin, a.upWin, a.eqWin, a.tagWin, a.avsWin]:
         if w != nil: w.clearFrameInput()
       enableRunes()
@@ -21743,7 +21927,7 @@ proc main() =
   # The windows go now, not when the process is gone: a library thread
   # waiting on a share that never answers keeps the process (and the
   # windows with it, frozen) around until the share does.
-  for w in [a.window, a.optWin, a.renWin, a.cmdWin, a.pickWin, a.syncWin, a.ytWin, a.embWin,
+  for w in [a.window, a.optWin, a.renWin, a.jmpWin, a.cmdWin, a.pickWin, a.syncWin, a.ytWin, a.embWin,
             a.cfmWin, a.upWin, a.eqWin, a.tagWin, a.avsWin, a.typesWin]:
     if w != nil and w.visible: w.visible = false
   pollEvents()

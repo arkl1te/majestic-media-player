@@ -23,6 +23,7 @@
 
 import std/[os, osproc, streams, strutils, math, locks, tables, sequtils]
 import tagedit, m2c, midistream
+from vgm import vgmFile, isVgmPath, probeEntry, duration
 from config import MidiExtensions
 
 const
@@ -167,11 +168,14 @@ type
     ## Where a file's sound comes from, as a float WAV: ffmpeg's output, or
     ## a MIDI file's render.
     o: Stream                 ## ffmpeg's stdout, when not a render
-    render: pointer           ## midistream's, for a MIDI file
+    render: pointer           ## midistream's, for a MIDI file; vgm's, game audio
+    game: bool                ## render is vgm's
 
 proc read(s: Source, dst: pointer, n: int): int {.gcsafe.} =
   {.cast(gcsafe).}:
-    result = if s.render != nil: renderRead(s.render, dst, n) else: s.o.readData(dst, n)
+    result = if s.game: vgm.renderRead(s.render, dst, n)
+             elif s.render != nil: renderRead(s.render, dst, n)
+             else: s.o.readData(dst, n)
 
 proc readFull(s: Source, dst: pointer, n: int): int =
   ## n bytes unless the sound ends first (a pipe hands them in pieces).
@@ -264,6 +268,24 @@ proc isMidiFile(path: string): bool =
 
 proc measure(path: string, duration: float, index: int, font: string): Measure {.gcsafe.} =
   result.path = path
+  if path.vgmFile.isVgmPath:
+    # As it plays: vgmstream's, its loop and fade out too (a file it can't
+    # play goes on to ffmpeg).
+    var r: pointer
+    {.cast(gcsafe).}: r = vgm.renderOpen(path)
+    if r != nil:
+      defer:
+        {.cast(gcsafe).}: vgm.renderClose(r)
+      let src = Source(render: r, game: true)
+      var head: array[12, byte]
+      if src.readFull(head[0].addr, 12) != 12 or fourcc(head, 0) != "RIFF":
+        result.error = "vgmstream can't play it"
+        return
+      var total = duration
+      {.cast(gcsafe).}:
+        if total <= 0: total = vgm.probeEntry(path).duration
+      {.cast(gcsafe).}: result.measureWav(src, total, index)
+      return
   if path.isMidiFile:
     # As it plays: rendered by FluidSynth with its SoundFont.
     if font.len == 0:

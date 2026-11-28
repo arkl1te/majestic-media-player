@@ -13,6 +13,8 @@
 # and libopenmpt, which the tracker chart reads modules with (mpv has its own
 # copy built in, which nothing else can call). Their licenses go in licenses\
 # (assets/licenses/README.txt): keep it in step when changing a pinned version.
+# vgmstream (game audio) is built from source by tools/vgmstream.sh, with
+# Visual Studio's cmake, and its codec DLLs come from its own repository.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/progress.sh
@@ -28,6 +30,12 @@ OPENMPT_SHA256=a23e375e576e3a6997ffeeb6cf34488e9020e2a5d8226856b02628b6a87c5e8e
 OPENMPT_DIR=vendor/libopenmpt
 # libopenmpt.dll won't load without the others.
 OPENMPT_DLLS=(libopenmpt.dll openmpt-mpg123.dll openmpt-ogg.dll openmpt-vorbis.dll openmpt-zlib.dll)
+# vgmstream's codecs (tools/vgmstream.sh links them in through import
+# libraries), from its repository's ext_libs at the pinned release.
+VGM_DLLS=(libmpg123-0.dll libvorbis.dll avcodec-vgmstream-63.dll avformat-vgmstream-63.dll
+          avutil-vgmstream-61.dll swresample-vgmstream-7.dll libcelt-0061.dll libcelt-0110.dll
+          libspeex-1.dll)
+VGM_DLL_DIR=vendor/vgmstream/ext_libs/dll-x64
 APP_DIR="${LOCALAPPDATA:?}/Programs/Majestic Media Player"
 SHORTCUT="${APPDATA:?}/Microsoft/Windows/Start Menu/Programs/Majestic Media Player.lnk"
 
@@ -124,6 +132,8 @@ build() {
   ./tools/build.sh nim c --cc:vcc "${res[@]}" "$@" -o:"$BIN" src/majestic.nim
   cp "$LIBMPV_DIR/libmpv-2.dll" .
   cp "${OPENMPT_DLLS[@]/#/$OPENMPT_DIR/}" .
+  # Built with vgmstream (vendor/vgmstream-build/link.txt): its codec DLLs.
+  if [[ -f vendor/vgmstream-build/link.txt ]]; then cp "${VGM_DLLS[@]/#/$VGM_DLL_DIR/}" .; fi
   mkdir -p cpu
   cp "${MESA_DLLS[@]/#/$MESA_DIR/}" cpu/
 }
@@ -133,6 +143,7 @@ stage() {
   local dest=${1:?usage: tools/windows.sh stage DIR}
   mkdir -p "$dest/cpu" "$dest/licenses/libopenmpt"
   cp "$BIN" libmpv-2.dll "${OPENMPT_DLLS[@]}" "$dest/"
+  if [[ -f vendor/vgmstream-build/link.txt ]]; then cp "${VGM_DLLS[@]}" "$dest/"; fi
   cp cpu/* "$dest/cpu/"
   cp -r assets/licenses/* "$dest/licenses/"
   # The AppImage's (tools/appimage.sh).

@@ -433,6 +433,7 @@ proc draw*(d: AvsDialog, ui: Ui, r: Rect, v: AvsView): AvsAction =
   # Esc empties it first, then (empty) closes the window; Enter and Down go
   # on to the rows.
   const SearchId = "av-search"
+  const ListId = "av-list"
   if ctrl and w.buttonPressed[KeyF]:
     ui.focusId = SearchId
     ui.focusFresh = true
@@ -490,8 +491,12 @@ proc draw*(d: AvsDialog, ui: Ui, r: Rect, v: AvsView): AvsAction =
     (if nOff > 0: &" ({nOff} off)" else: ": none are"))
   let on = shown.countIt(it notin v.disabled)
 
-  # The grid.
+  # The grid. A click in it gives it the keyboard (as Tab does a checkbox or
+  # button), so Space toggles the highlighted presets and not the last
+  # control clicked as well.
   let grid = rect(r.x + 16, r.y + 52, r.w - 32, r.h - 52 - 60 - CycleRowH)
+  if ui.hover(grid) and (w.buttonPressed[MouseLeft] or w.buttonPressed[MouseRight]):
+    ui.navId = ListId
   let head = rect(grid.x, grid.y, grid.w, RowH)
   let cols = d.layout(head)
   ui.rect(head, colPanelRaised)
@@ -742,7 +747,10 @@ proc draw*(d: AvsDialog, ui: Ui, r: Rect, v: AvsView): AvsAction =
     else: moveTo = clicked
   if wasSearching and enter and ui.focusId.len == 0 and rows.len > 0 and d.sel.len == 0:
     moveTo = 0  # Enter in the search: the first match, unless one's highlighted
-  elif ui.focusId.len == 0 and rows.len > 0:
+  elif ui.focusId.len == 0 and rows.len > 0 and
+      (ui.navId in ["", ListId, SearchId] or ui.navId.endsWith("#field")):
+    # Not while a checkbox, radio button or button has the keyboard: Space
+    # (or the arrows) are its own. Text fields left take none.
     let cur = if d.sel.len > 0: rows.find(d.sel[^1]) else: rows.find(playingId)
     let page = max(1, int(inner.h / RowH) - 1)
     if w.buttonPressed[KeyDown]: moveTo = min(cur + 1, rows.high)

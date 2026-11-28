@@ -1,9 +1,10 @@
 ## File > Properties: a MediaInfo-style report (General, Video, Audio, Text,
 ## Menu...) read with ffprobe, or with mpv's own track list when ffprobe is
-## missing or the file isn't a local one.
+## missing or the file isn't a local one; game audio with vgmstream.
 
 import std/[os, osproc, json, strutils, strformat, math, tables]
 import mpv, wsaud, m2c
+from vgm import VgmInfo, vgmFile, isVgmPath, probeEntry, duration
 
 type
   InfoSection* = object
@@ -729,9 +730,43 @@ proc fileTags*(path: string): seq[(string, string)] =
     for k, v in tags:
       if k.toLowerAscii notin hiddenTags: result.add (k.toUpperAscii, v.getStr)
 
+proc vgmSections(entry: string, v: VgmInfo): seq[InfoSection] =
+  ## What vgmstream says of a game audio file (or a song in one), which
+  ## ffprobe can't read or reads wrong.
+  let file = entry.vgmFile
+  var g = InfoSection(title: "General")
+  g.add "Complete name", file
+  g.add "Format", v.meta
+  if v.subsongs > 0: g.add "Song", &"{max(1, v.subsong)} of {v.subsongs}"
+  if v.name.len > 0: g.add "Song name", v.name
+  var size = -1'i64
+  try: size = getFileSize(file)
+  except OSError: discard
+  if size > 0: g.add "File size", fmtBytes(size.float)
+  let length = if v.rate > 0: v.samples.float / v.rate.float else: 0.0
+  if length > 0: g.add "Duration", fmtDuration(length)
+  if v.duration > 0 and v.duration != length: g.add "Plays for", fmtDuration(v.duration) &
+    (if v.loops: " (loops and fade out)" else: "")
+  if v.bitrate > 0: g.add "Overall bit rate", fmtBitrate(v.bitrate.float)
+  let side = readSide(entry)
+  for k, vs in side.tags: g.add k.toLowerAscii.capitalizeAscii, vs.join("; ")
+  var a = InfoSection(title: "Audio")
+  a.add "Format", v.codec
+  a.add "Layout", v.layout
+  a.add "Channel(s)", &"{v.channels} channel" & (if v.channels == 1: "" else: "s")
+  if v.rate > 0: a.add "Sampling rate", fmtRate(v.rate)
+  if v.loops and v.rate > 0:
+    a.add "Loop", fmtClock(v.loopStart.float / v.rate.float) & " to " &
+      fmtClock(v.loopEnd.float / v.rate.float)
+  a.add "Decoded by", "vgmstream"
+  @[g, a]
+
 proc gatherMediaInfo*(h: MpvHandle, path: string): seq[InfoSection] =
   ## General, Video, Audio, Text, Other, Image and Menu sections for the open
   ## file, followed by the tracks mpv loaded from other files.
+  if path.vgmFile.isVgmPath:
+    let v = probeEntry(path)
+    if v.ok: return vgmSections(path, v)
   let probed = if fileExists(path): probe(path) else: nil
   if probed == nil or probed{"format"} == nil:
     result = mpvSections(h, path)

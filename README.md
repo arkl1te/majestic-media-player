@@ -41,7 +41,7 @@ Majestic's aim is to be the video player I wish I had.
 - A-B line: - **A-B loops, ping-pong, smooth reverse playback and an equalizer.**
 - Playlists line: - **Several playlists**, foobar2000-style, with a playback queue and group headers.
 - Tag editor line: - **A tag editor**, even for files that can't hold tags (MIDI, tracker modules...).
-- After "A shield button": - **Westwood `.aud` game music.**
+- After "MIDI music": - **Game music** (ADX, HCA, BRSTM, Wwise, ATRAC9 and hundreds more), looped as games play it.
 - After "A tag editor": - **A subtitle editor**, Aegisub-style, its edits shown live on the video.
 - After "Taskbar media controls": - **Global keys and media keys**: any command's key can work from other programs.
 -->

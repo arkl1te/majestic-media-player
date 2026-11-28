@@ -17,7 +17,7 @@
 
 import std/[os, strutils, tables, sets, locks, times, algorithm, json, unicode, math, hashes, sequtils]
 import jsony
-import config, mpv, wsaud, m2c
+import config, mpv, wsaud, m2c, vgm
 
 const
   IndexVersion = 1
@@ -211,7 +211,7 @@ proc extOf*(path: string): string =
 proc libraryExts*(l: Library): seq[string] =
   ## The file types a library lists.
   case l.kind
-  of lkAudio: @AudioExtensions & @TrackerExtensions & @MidiExtensions
+  of lkAudio: @AudioExtensions & @TrackerExtensions & @MidiExtensions & GameAudioExtensions
   of lkVideo: @VideoExtensions
   of lkAll: MediaExtensions
   of lkCustom: l.exts
@@ -443,6 +443,14 @@ proc probeFile(i: int, h: MpvHandle, path: string): (LibFile, bool) =
   ## Reads path's duration, picture size, bit rate and tags; true when mpv
   ## didn't answer in time (it may be stuck in the file's open for good).
   var f = LibFile(path: path, probed: true)
+  if path.isVgmPath:
+    # Game audio: what vgmstream says of it (FFmpeg can't play most of it),
+    # its tags its .m2c's.
+    let v = vgm.probe(path)
+    if v.ok:
+      (f.duration, f.bitrate) = (v.duration, v.bitrate.float)
+      f.readTags(newJObject().overlay(readSide(path)))
+      return (f, false)
   discard h.command("loadfile", path, "replace")
   let deadline = epochTime() + ProbeTimeout
   while true:

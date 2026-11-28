@@ -32,7 +32,7 @@ if [[ $action == uninstall ]]; then
 fi
 
 # Build/runtime dependencies. On Arch-based systems, offer to install missing ones.
-pkgs=(nim git base-devel mpv libx11 libxrandr kdialog)
+pkgs=(nim git base-devel mpv libx11 libxrandr kdialog cmake mpg123 libvorbis speex)
 if command -v pacman >/dev/null; then
   missing=()
   for p in "${pkgs[@]}"; do

@@ -1,5 +1,6 @@
 # Majestic Media Player — build with `make`, run with `make run`.
-# Requires: nim >= 2.2, git, mpv (libmpv), mesa/libGL, libX11, libXrandr.
+# Requires: nim >= 2.2, git, mpv (libmpv), mesa/libGL, libX11, libXrandr; cmake, mpg123,
+# libvorbis and speex for vgmstream (game audio; built without it when cmake is missing).
 
 NIM      ?= nim
 BIN      := majestic-media-player

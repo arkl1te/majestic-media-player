@@ -4,6 +4,11 @@
 /libmpv-2.dll
 /libopenmpt.dll
 /openmpt-*.dll
+/libmpg123-0.dll
+/libvorbis.dll
+/*-vgmstream-*.dll
+/libcelt-*.dll
+/libspeex-1.dll
 *.pdb
 *.ilk
 /cpu/

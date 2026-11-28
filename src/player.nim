@@ -3,7 +3,7 @@
 ## and a lightweight instance that renders seek-bar thumbnails.
 
 import std/[algorithm, atomics, json, math, osproc, sequtils, strutils, os, tables, times]
-import mpv, videogl, spherical, gpumem, coverart, modstream, midistream, cue, folderpics, wsaud, m2c
+import mpv, videogl, spherical, gpumem, coverart, modstream, midistream, cue, folderpics, wsaud, m2c, vgm
 from config import AudioExtensions
 from ytdlp import YtdlSubLangs, linkSphere, hlsSphere
 
@@ -219,6 +219,12 @@ var
   frameReady: Atomic[int]
   previewReady: Atomic[int]
   osdReady: Atomic[int]
+  shotCount: uint64                      ## saveShot requests so far: their reply ids
+  shotsPending: Table[uint64, string]    ## saveShot's files by reply id, until mpv answers
+  shotsSaved*: seq[tuple[file: string, ok: bool]]
+    ## saveShot's results as mpv answers, for the app to report and clear.
+    ## Kept outside the player: a seamless switch can swap the one asked out
+    ## before its answer comes (it still polls, as the standby)
 
 let logAll = existsEnv("MMP_DEBUG")  ## mpv's log (warnings and up) to stderr
 
@@ -251,6 +257,7 @@ const
   InfoBase = 2000             ## and theirs
   ExpandReply = 77'u64        ## reply id of expandText
   ShotReply = 80'u64          ## takeShot's
+  SaveShotReply = 1'u64 shl 32  ## saveShot's, plus its count (above DumpReply's)
   DumpReply = 1000'u64        ## dumpFrom's, plus its count
   LinkWaitHook = 78'u64       ## reply id of the on_load hooks after yt-dlp's
   CoverHook = 79'u64          ## the on_preloaded hook's (pickCover)
@@ -466,6 +473,7 @@ proc newPlayer*(volume: float, muted, osd: bool, pictureOnly = false): Player =
   modstream.register(h)  # module streams
   midistream.register(h)  # MIDI files, through FluidSynth
   wsaud.register(h)  # Westwood .aud, decoded from its start
+  vgm.register(h)  # game audio, through vgmstream
   # mpv's log goes to stderr only when MMP_DEBUG is set; load failures surface
   # in the status bar regardless. Errors come in anyway, for yt-dlp's
   # (hookError).
@@ -909,10 +917,11 @@ proc handleProp(p: Player, id: Prop, ev: ptr MpvEventProperty) =
     p.buffered.setLen 0
     p.cacheAhead = -1
     p.cacheEof = false
-    # A module or MIDI stream is rendered as it's read, an .aud one held in
-    # memory: nothing downloaded.
+    # A module, MIDI or game audio stream is rendered as it's read, an .aud
+    # one held in memory: nothing downloaded.
     if d != nil and ev.format == fmtNode and not p.source.startsWith("mmpmod://") and
-       not p.source.startsWith("mmpmidi://") and not p.source.startsWith("mmpaud://"):
+       not p.source.startsWith("mmpmidi://") and not p.source.startsWith("mmpaud://") and
+       not p.source.startsWith("mmpvgm://"):
       let j = cast[ptr MpvNode](d)[].toJson
       for r in j{"seekable-ranges"}.getElems:
         p.buffered.add (r{"start"}.getFloat, r{"end"}.getFloat)
@@ -1059,6 +1068,24 @@ proc takeShot*(p: Player) =
   (p.shotAsked, p.shotDone) = (true, false)
   p.shot = default(typeof(p.shot))
   p.h.screenshotRaw(ShotReply)
+
+proc saveShot*(p: Player, file: string) =
+  ## Saves the frame shown (no subtitles or OSD) to file, in the background:
+  ## the result lands in shotsSaved. Never synchronous: mpv's video output
+  ## takes the screenshot through the renderer, which runs on this thread,
+  ## so waiting for it here would freeze the app for good.
+  inc shotCount
+  let id = SaveShotReply + shotCount
+  shotsPending[id] = file
+  var args = ["screenshot-to-file".cstring, file.cstring, "video", nil]
+  if mpv_command_async(p.h, id, args[0].addr) < 0:
+    shotsPending.del id
+    shotsSaved.add (file, false)
+
+proc shotPending*(file: string): bool =
+  ## Whether a saveShot to file hasn't been written yet.
+  for f in shotsPending.values:
+    if f == file: return true
 
 proc ownVid*(p: Player): string =
   ## The video track the file shows of its own, as vid: its video, else its
@@ -1315,6 +1342,10 @@ proc pollEvents*(p: Player): bool =
       if ev.replyUserdata == DumpReply + p.dumpId:
         p.dumping = false
         p.dumpFailed = ev.error < 0
+      elif ev.replyUserdata in shotsPending:
+        var file: string
+        discard shotsPending.pop(ev.replyUserdata, file)
+        shotsSaved.add (file, ev.error >= 0)
       elif ev.replyUserdata == ShotReply and p.shotAsked:
         p.shot = if ev.error >= 0: rawShot(cast[ptr MpvNode](ev.data)[]) else: default(typeof(p.shot))
         (p.shotAsked, p.shotDone) = (false, true)
@@ -2093,6 +2124,19 @@ proc start*(pr: Prober, path: string, timeout = 3.0) =
   pr.pending = path
   pr.info = MediaInfo()
   pr.deadline = epochTime() + timeout
+  if path.vgmFile.isVgmPath:
+    # Game audio: what vgmstream says of it (FFmpeg can't play most of it),
+    # its tags its .m2c's.
+    let v = vgm.info(path)
+    if v.ok:
+      pr.info.duration = v.duration
+      pr.info.audioBitrate = v.bitrate.float
+      let side = readSide(path)
+      pr.info.readTags(newJObject().overlay(side))
+      pr.info.rg = sideGain(side).rg
+      if pr.info.title.len == 0 and path.isSubsongEntry: pr.info.title = path.subsongTitle
+      pr.pending = ""
+      return
   pr.loaded = true
   pr.url = if path.isCueEntry: path.cueSource else: path
   pr.h.command("loadfile", if pr.url.len > 0: pr.url else: path, "replace")

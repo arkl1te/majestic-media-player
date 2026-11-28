@@ -6,6 +6,7 @@ import std/[os, strutils, sequtils, strformat, math, tables, times, algorithm]
 import silky, vmath, bumpy, chroma, pixie
 import ui, theme, config, assoc, keymap, websave, mediainfo, screenpick, fontlist, gpumem, library
 import globalkeys
+from vgm import nil
 
 type
   OptionsPage* = enum
@@ -19,6 +20,7 @@ type
     opOnline = "Online"
     opWeb = "Media Cache"
     opAudioFiles = "Audio Files"
+    opGameAudio = "Game Audio"
     opCovers = "Covers"
     opVisualizer = "Visualizer"
     opReplayGain = "ReplayGain"
@@ -62,8 +64,10 @@ type
     overflowed: set[OptionsPage]  ## pages already reported taller than their room
     assoc: seq[AssocItem]
     assocLoaded: bool
+    assocAll: bool              ## assoc lists every type (Show all types)
     search: string
     listScroll: float32
+    listGrab: (float32, float32)  ## Formats list: pointer y and scroll as its thumb drag began
     listCursor: int             ## Formats list row moved with the keyboard
     status: string              ## Formats page: outcome of the last Apply
     assocApplied*: bool         ## associations were written; the caller clears it
@@ -138,7 +142,7 @@ type
 
 const
   Tree = [(opPlayer, 0), (opInterface, 1), (opPlaylists, 1), (opFormats, 1), (opPaths, 1), (opKeys, 1), (opPlayback, 0),
-          (opOnline, 1), (opWeb, 1), (opAudioFiles, 1), (opCovers, 1),
+          (opOnline, 1), (opWeb, 1), (opAudioFiles, 1), (opGameAudio, 1), (opCovers, 1),
           (opVisualizer, 1), (opReplayGain, 1), (opSubtitles, 0),
           (opSubStyle, 1), (opLibraries, 0), (opMisc, 0), (opSystem, 0)]
   Parents = {opPlayer, opPlayback, opSubtitles}
@@ -216,7 +220,7 @@ proc pageChanged(p: OptionsPage, c, before: Config): bool =
     differs(showFrames) or differs(showMillis) or differs(showRemaining) or
     differs(titleFullPath) or differs(titleUseMediaTitle) or differs(uiScale)
   of opPlaylists: differs(rememberPlaylist) or differs(playlistGroups) or differs(playlistGroupPattern)
-  of opFormats: false  # associations apply at once
+  of opFormats: differs(assocShowAll)  # associations themselves apply at once
   of opPaths: differs(mkvpropedit) or differs(openDir) or differs(screenshotDir) or
     differs(screenshotNoAsk) or differs(ytdlp)
   of opKeys: differs(keys) or differs(addedKeys)
@@ -230,6 +234,8 @@ proc pageChanged(p: OptionsPage, c, before: Config): bool =
     differs(webKeepHours) or differs(webKeepOn) or differs(webSizeGB) or differs(webSizeOn)
   of opAudioFiles: differs(showTrackerChart) or differs(shortAudioDelay) or differs(shortAudioMs) or
     differs(soundFont)
+  of opGameAudio: differs(gameIgnoreLoops) or differs(gameLoopCount) or differs(gameFadeSeconds) or
+    differs(gameFadeDelay)
   of opCovers: differs(coverNames) or differs(showCover) or differs(showFileCover)
   of opVisualizer: differs(showVisualizer) or differs(avsBeatThreshold) or differs(avsBeatSensitivity)
   of opReplayGain: differs(replayGain) or differs(replayGainFallback) or
@@ -549,29 +555,52 @@ proc playlistsPage(ui: Ui, c: var Config, p: var Pane) =
   ui.hint(p, "Fields like %artist%, %album%, %year%, %title%, %directoryname%; functions like $left.")
   ui.hint(p, "[...] is left out when a field in it is missing; elsewhere a missing field reads ?.")
 
-proc loadAssoc(d: OptionsDialog) =
+proc loadAssoc(d: OptionsDialog, all: bool) =
+  ## all: Show all types. Switching it keeps the ticks not applied yet.
   if not d.assocLoaded:
-    d.assoc = loadAssocItems()
-    d.assocLoaded = true
+    d.assoc = loadAssocItems(all)
+    (d.assocLoaded, d.assocAll) = (true, all)
+    d.listScroll = 0
+  elif d.assocAll != all:
+    var ticked = initTable[string, bool]()
+    for it in d.assoc:
+      if it.checked != it.current: ticked[it.ext] = it.checked
+    d.assoc = loadAssocItems(all)
+    d.assocAll = all
+    for i, it in d.assoc:
+      if it.ext in ticked: d.assoc.setChecked(i, ticked[it.ext])
     d.listScroll = 0
 
-proc formatsResults(d: OptionsDialog, ui: Ui, p: var Pane) =
+proc mimeText(it: AssocItem): string =
+  ## The Formats list's MIME column.
+  if it.mimes.len == 0: "not in the MIME database"
+  elif it.own: it.mimes.join(", ") & " (Majestic's own)"
+  else: it.mimes.join(", ")
+
+proc formatsResults(d: OptionsDialog, ui: Ui, c: Config, p: var Pane) =
   ## Formats while searching: the matching formats; a click shows it in the list.
-  d.loadAssoc()
+  d.loadAssoc(c.assocShowAll)
   ui.group(p, "File association")
   for it in d.assoc:
     let kind = if it.video: "Video" else: "Audio"
-    let mimes = if it.mimes.len > 0: it.mimes.join(", ") else: "not in the MIME database"
+    let mimes = it.mimeText
     if ui.show(p, "." & it.ext, kind, mimes) and
        ui.resultRow(p, "." & it.ext, kind & (if it.checked: ", opens here" else: "") & "  " & mimes):
       d.search = it.ext
       d.listCursor = 0
 
-proc formatsPage(d: OptionsDialog, ui: Ui, p: var Pane, bottom: float32) =
-  d.loadAssoc()
+proc formatsPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: float32) =
   ui.group(p, "File association")
-  discard ui.textField("o-search", rect(p.x + 8, p.y, p.w - 8, 26), d.search,
+  const allW = 140'f32
+  discard ui.textField("o-search", rect(p.x + 8, p.y, p.w - 16 - allW, 26), d.search,
     "Search extensions or MIME types")
+  let allPos = vec2(p.x + p.w - allW, p.y + 2)
+  discard ui.checkbox("o-assocall", allPos, "Show all types", c.assocShowAll)
+  ui.tip(rect(allPos.x, allPos.y, allW, 22),
+    "Every type the player opens: MIDI, every tracker module and game audio too." &
+    (when defined(windows): "" else:
+      " One without a MIME type gets Majestic's own while associated."))
+  d.loadAssoc(c.assocShowAll)
   p.y += 34
 
   let footer = 8'f32 + 34 + 18  # buttons and the status line below the list
@@ -584,8 +613,10 @@ proc formatsPage(d: OptionsDialog, ui: Ui, p: var Pane, bottom: float32) =
     if needle.len == 0 or needle in it.ext or needle in it.mimes.join(" "):
       shown.add i
   const rowH = 24'f32
-  let inner = rect(list.x + 1, list.y + 1, list.w - 2, list.h - 2)
+  const barW = 10'f32           ## the scroll bar, while the rows don't all fit
+  var inner = rect(list.x + 1, list.y + 1, list.w - 2, list.h - 2)
   let maxScroll = max(0'f32, shown.len.float32 * rowH - inner.h)
+  if maxScroll > 0: inner.w -= barW
   let listFocused = ui.tabStop("o-assoc-list", list)
   d.listCursor = clamp(d.listCursor, 0, max(0, shown.high))
   if listFocused and ui.focusId.len == 0 and shown.len > 0:
@@ -609,10 +640,12 @@ proc formatsPage(d: OptionsDialog, ui: Ui, p: var Pane, bottom: float32) =
     if w.buttonPressed[KeySpace] and d.assoc[shown[c]].mimes.len > 0:
       d.assoc.setChecked(shown[c], not d.assoc[shown[c]].checked)
       ui.navVisible = true
-  if ui.hover(inner) and ui.scroll() != 0:
+  if ui.hover(list) and ui.scroll() != 0:  # the scroll bar too
     d.listScroll += ui.scroll() * rowH / 3
     ui.scrollConsumed = true
   d.listScroll = clamp(d.listScroll, 0, maxScroll)
+  ui.scrollBar("o-assoc-bar", rect(inner.x + inner.w, inner.y, barW, inner.h), maxScroll,
+    d.listScroll, d.listGrab)  # nothing when they all fit
   let outerClip = ui.hitClip
   ui.hitClip = inner
   ui.sk.pushClipRect(inner)
@@ -634,7 +667,7 @@ proc formatsPage(d: OptionsDialog, ui: Ui, p: var Pane, bottom: float32) =
                                            elif changed: colAccent else: colText)
     ui.textIn(if it.video: "Video" else: "Audio", rect(row.x + 112, row.y, 60, rowH),
       colTextDim, FontSmall)
-    let mimes = if ok: it.mimes.join(", ") else: "not in the MIME database"
+    let mimes = it.mimeText
     ui.textIn(ui.ellipsize(mimes, row.w - 186, FontSmall),
       rect(row.x + 176, row.y, row.w - 180, rowH),
       if ok: colTextDim else: colTextDisabled, FontSmall)
@@ -654,10 +687,10 @@ proc formatsPage(d: OptionsDialog, ui: Ui, p: var Pane, bottom: float32) =
   let bw = 140'f32
   if ui.textButton("o-allvideo", rect(p.x + 8, p.y, bw, 28), "Select all video"):
     for i, it in d.assoc:
-      if it.video and it.mimes.len > 0: d.assoc.setChecked(i, true)
+      if it.video and not it.extra and it.mimes.len > 0: d.assoc.setChecked(i, true)
   if ui.textButton("o-allaudio", rect(p.x + 16 + bw, p.y, bw, 28), "Select all audio"):
     for i, it in d.assoc:
-      if not it.video and it.mimes.len > 0: d.assoc.setChecked(i, true)
+      if not it.video and not it.extra and it.mimes.len > 0: d.assoc.setChecked(i, true)
   var waiting = 0
   for it in d.assoc:
     if it.checked != it.current: inc waiting
@@ -1437,6 +1470,21 @@ proc audioFilesPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane) =
   ui.numberRow(p, "o-shortaudioms", "Delay (milliseconds)", c.shortAudioMs, 50, 1, 60_000)
   ui.hint(p, "A file shorter than this is followed by this much silence before the next item.")
 
+proc gameAudioPage(ui: Ui, c: var Config, p: var Pane) =
+  ui.group(p, "Game audio")
+  ui.hint(p, "ADX, HCA, BRSTM, BFSTM, FSB, Wwise, ATRAC3/9, XMA and hundreds more formats play")
+  ui.hint(p, "through vgmstream. A file holding several songs gets a playlist entry for each.")
+  if not vgm.available():
+    ui.hint(p, "This build has no vgmstream: they play only where FFmpeg reads them.")
+  ui.group(p, "Songs that loop")
+  ui.radioRow(p, "o-gameloop", "Play the loop over, then fade out", c.gameIgnoreLoops, false)
+  ui.numberRow(p, "o-gameloops", "Times the loop plays", c.gameLoopCount, 1, 1, 100, 1)
+  ui.numberRow(p, "o-gamefade", "Fade out (seconds)", c.gameFadeSeconds, 1, 0, 600, 1)
+  ui.numberRow(p, "o-gamefadedelay", "Fade delay (seconds)", c.gameFadeDelay, 1, 0, 600, 1)
+  ui.hint(p, "Fade delay: how long the song plays on after its last loop before the fade starts.")
+  ui.radioRow(p, "o-gamenoloop", "Ignore loop points: play the file through once", c.gameIgnoreLoops, true)
+  ui.hint(p, "Changes apply from the next file opened, its length included.")
+
 proc replayGainPage(ui: Ui, c: var Config, p: var Pane) =
   ui.group(p, "Mode")
   ui.radioRow(p, "o-rgoff", "Off", c.replayGain, rgOff)
@@ -1452,6 +1500,17 @@ proc replayGainPage(ui: Ui, c: var Config, p: var Pane) =
   p.gap
   ui.checkRow(p, "o-rgclip", "Prevent clipping", c.replayGainNoClip)
   ui.hint(p, "Lowers the gain when it would push the file's peak past full scale.")
+
+proc fmtLeft(secs: float): string =
+  ## Time left as the Media Cache list shows it: the larger unit alone, the
+  ## next one beside it while that's 1 (3d, 1d 4h, 20h, 1h 05m, 34m).
+  let m = max(0, int(secs / 60))
+  let (d, h, mm) = (m div 1440, m div 60 mod 24, m mod 60)
+  if d > 1: &"{d}d"
+  elif d == 1: &"1d {h}h"
+  elif h > 1: &"{h}h"
+  elif h == 1: &"1h {mm:02}m"
+  else: &"{mm}m"
 
 proc webPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: float32) =
   let web = d.web
@@ -1525,19 +1584,21 @@ proc webPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: float
   const sizeW = 76'f32
   const savedW = 140'f32
   const dateW = 120'f32
+  const leftW = 84'f32
   let list = rect(p.x + 8, p.y, p.w - 8, max(160'f32, bottom - p.y - 8))
   ui.rect(list, colBackground)
   ui.border(list, colBorder)
   # Header: a box checking every item, and the columns' names.
   let head = rect(list.x + 1, list.y + 1, list.w - 2, rowH)
-  let titleW = head.w - 32 - savedW - sizeW - dateW
+  let titleW = head.w - 32 - savedW - sizeW - dateW - leftW
   var all = web.items.len > 0 and picked.len == web.items.len
   if ui.checkbox("o-weball", vec2(head.x + 8, head.y + 1), "", all):
     d.webPicked = @[]
     if all:
       for it in web.items: d.webPicked.add it.url
   var x = head.x + 32
-  for (name, cw) in [("Title", titleW), ("Saved", savedW), ("Size", sizeW), ("Last opened", dateW)]:
+  for (name, cw) in [("Title", titleW), ("Saved", savedW), ("Size", sizeW), ("Last opened", dateW),
+      ("Removed in", leftW)]:
     ui.textIn(name, rect(x, head.y, cw - 8, rowH), colTextDim, FontSmall)
     x += cw
   ui.rect(rect(head.x, head.y + rowH, head.w, 1), colBorder)
@@ -1551,6 +1612,7 @@ proc webPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: float
   let outerClip = ui.hitClip
   ui.hitClip = inner
   ui.sk.pushClipRect(inner)
+  let now = epochTime()
   for n, it in web.items:
     let row = rect(inner.x, inner.y + n.float32 * rowH - d.webScroll, inner.w, rowH)
     if row.y + rowH < inner.y or row.y > inner.y + inner.h: continue
@@ -1577,6 +1639,11 @@ proc webPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: float
     x += sizeW
     let date = if it.used > 0: fromUnix(int64(it.used)).local.format("yyyy-MM-dd HH:mm") else: ""
     ui.textIn(date, rect(x, row.y, dateW - 8, rowH), colTextDim, FontSmall)
+    x += dateW
+    # Options' own Delete after, previewed before OK applies it.
+    if c.webKeepOn and it.used > 0:
+      let left = fmtLeft(it.used + c.webKeepHours.float * 3600 - now)
+      ui.textIn(left, rect(x, row.y, leftW - 8, rowH), colTextDim, FontSmall)
     if hov and ui.pressed():
       ui.pressId = "o-web" & $n
       ui.consumeClick()
@@ -2500,13 +2567,14 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
       of opPlayer: playerPage(ui, c, p)
       of opInterface: interfacePage(ui, c, p)
       of opPlaylists: playlistsPage(ui, c, p)
-      of opFormats: d.formatsResults(ui, p)
+      of opFormats: d.formatsResults(ui, c, p)
       of opPaths: d.pathsPage(ui, c, p)
       of opKeys: d.keysResults(ui, c, p)
       of opPlayback: playbackPage(ui, c, p)
       of opOnline: onlinePage(ui, c, p)
       of opWeb: d.webPage(ui, c, p, pageR.y + pageR.h)
       of opAudioFiles: d.audioFilesPage(ui, c, p)
+      of opGameAudio: gameAudioPage(ui, c, p)
       of opCovers: coversPage(ui, c, p)
       of opVisualizer: visualizerPage(ui, c, p)
       of opReplayGain: replayGainPage(ui, c, p)
@@ -2522,13 +2590,14 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
     of opPlayer: playerPage(ui, c, p)
     of opInterface: interfacePage(ui, c, p)
     of opPlaylists: playlistsPage(ui, c, p)
-    of opFormats: d.formatsPage(ui, p, pageR.y + pageR.h)
+    of opFormats: d.formatsPage(ui, c, p, pageR.y + pageR.h)
     of opPaths: d.pathsPage(ui, c, p)
     of opKeys: d.keysPage(ui, c, p, pageR.y + pageR.h)
     of opPlayback: playbackPage(ui, c, p)
     of opOnline: onlinePage(ui, c, p)
     of opWeb: d.webPage(ui, c, p, pageR.y + pageR.h)
     of opAudioFiles: d.audioFilesPage(ui, c, p)
+    of opGameAudio: gameAudioPage(ui, c, p)
     of opCovers: coversPage(ui, c, p)
     of opVisualizer: visualizerPage(ui, c, p)
     of opReplayGain: replayGainPage(ui, c, p)

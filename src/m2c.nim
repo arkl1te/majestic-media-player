@@ -33,7 +33,8 @@
 
 import std/[os, strutils, tables, json, algorithm, times, sequtils]
 import tagedit
-from config import MidiExtensions, TrackerExtensions
+from config import MidiExtensions, TrackerExtensions, VgmExtensions
+from vgm import vgmFile
 
 const
   SideDir* = "m2c"
@@ -181,11 +182,13 @@ proc keepsNoTags*(path: string, taglibOk: bool): bool =
   ## The file's tags can't be written into it, so they go to a .m2c:
   ## Westwood .aud, MIDI, tracker modules (TagLib reads them, but saving one
   ## rewrites the samples' and instruments' names, where trackers' authors
-  ## leave their messages, losing their non-ASCII characters), and whatever
+  ## leave their messages, losing their non-ASCII characters), game audio
+  ## (vgmstream's formats, a song in one of them "<file>#<n>"), and whatever
   ## TagLib can't open (taglibOk: it read the file), all files without
   ## TagLib: their own fields, read-only, stay, the .m2c's over them.
-  let ext = path.splitFile.ext.toLowerAscii.strip(chars = {'.'})
-  ext == "aud" or ext in MidiExtensions or ext in TrackerExtensions or not taglibOk
+  let ext = path.vgmFile.splitFile.ext.toLowerAscii.strip(chars = {'.'})
+  ext == "aud" or ext in MidiExtensions or ext in TrackerExtensions or ext in VgmExtensions or
+    not taglibOk
 
 proc usesSide*(path: string, taglibOk: bool): bool =
   ## Tags written for the file go to its .m2c: it has one, or its format

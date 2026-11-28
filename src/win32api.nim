@@ -38,6 +38,7 @@ const
   ASFW_ANY* = -1'i32
   CF_HDROP* = 15'u32
   HWND_BROADCAST* = 0xffff
+  GW_HWNDPREV* = 3
 
 proc GetWindowLongPtrW*(hWnd: HWND, nIndex: int32): LONG_PTR {.stdcall, dynlib: "user32", importc.}
 proc SetWindowLongPtrW*(hWnd: HWND, nIndex: int32, dwNewLong: LONG_PTR): LONG_PTR {.stdcall, dynlib: "user32", importc.}
@@ -49,6 +50,7 @@ proc SetForegroundWindow*(hWnd: HWND): BOOL {.stdcall, dynlib: "user32", importc
 proc AllowSetForegroundWindow*(pid: int32): BOOL {.stdcall, dynlib: "user32", importc.}
 proc BringWindowToTop*(hWnd: HWND): BOOL {.stdcall, dynlib: "user32", importc.}
 proc GetForegroundWindow*(): HWND {.stdcall, dynlib: "user32", importc.}
+proc GetWindow*(hWnd: HWND, uCmd: UINT): HWND {.stdcall, dynlib: "user32", importc.}
 proc GetWindowThreadProcessId*(hWnd: HWND, pid: ptr int32): int32 {.stdcall, dynlib: "user32", importc.}
 proc AttachThreadInput*(idAttach, idAttachTo: int32, fAttach: BOOL): BOOL {.stdcall, dynlib: "user32", importc.}
 proc GetCurrentThreadId*(): int32 {.stdcall, dynlib: "kernel32", importc.}

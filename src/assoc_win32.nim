@@ -95,7 +95,7 @@ proc registerApp() =
   regSet(AppKey & r"\Capabilities", "ApplicationName", AppTitle)
   regSet(AppKey & r"\Capabilities", "ApplicationDescription",
     "Dark-themed media player built on mpv")
-  for ext in @VideoExtensions & @AudioExtensions & @AssocTrackerExtensions:
+  for ext in @VideoExtensions & @AudioExtensions & @AssocTrackerExtensions & @AssocGameAudioExtensions:
     regSet(AppKey & r"\Capabilities\FileAssociations", "." & ext, ProgId)
   regSet(r"Software\RegisteredApplications", AppTitle, AppKey & r"\Capabilities")
 
@@ -109,15 +109,14 @@ proc updateRegistration*() =
   except OSError: return
   SHChangeNotify(SHCNE_ASSOCCHANGED, 0, nil, nil)
 
-proc loadAssocItems*(): seq[AssocItem] =
-  for (exts, video) in [(@VideoExtensions, true), (@AudioExtensions, false),
-                        (@AssocTrackerExtensions, false)]:
-    for ext in exts:
-      # Each extension is its own type here; the "MIME" shown is ".ext".
-      var it = AssocItem(ext: ext, mimes: @["." & ext], video: video)
-      it.current = regGet(classKey(ext)) == ProgId
-      it.checked = it.current
-      result.add it
+proc loadAssocItems*(all = false): seq[AssocItem] =
+  ## `all`: every type the player opens (Show all types), not only the usual.
+  for (ext, video, extra) in assocExtensions(all):
+    # Each extension is its own type here; the "MIME" shown is ".ext".
+    var it = AssocItem(ext: ext, mimes: @["." & ext], video: video, extra: extra)
+    it.current = regGet(classKey(ext)) == ProgId
+    it.checked = it.current
+    result.add it
   result.sort(proc (x, y: AssocItem): int = cmp(x.ext, y.ext))
 
 proc applyAssociations*(items: var seq[AssocItem]): string =
@@ -131,9 +130,12 @@ proc applyAssociations*(items: var seq[AssocItem]): string =
       if it.checked:
         regSet(key, "", ProgId)
         regSet(key & r"\OpenWithProgids", ProgId, "")
+        # One registerApp leaves out (Show all types): Default apps lists it too.
+        if it.extra: regSet(AppKey & r"\Capabilities\FileAssociations", "." & it.ext, ProgId)
       else:
         if regGet(key) == ProgId: regDelete(key, "")
         regDelete(key & r"\OpenWithProgids", ProgId)
+        if it.extra: regDelete(AppKey & r"\Capabilities\FileAssociations", "." & it.ext)
   except OSError as e:
     return e.msg
   SHChangeNotify(SHCNE_ASSOCCHANGED, 0, nil, nil)

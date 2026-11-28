@@ -629,6 +629,7 @@ const PopupClass = "MajesticPopup"
 var
   popupClassReady: bool
   popupEvents: PopupInput    ## gathered by popupProc until pollInput drains it
+  popupHwnds: seq[HWND]      ## every popup, for underOwnWindow
   mainContext: HGLRC
   mainDc: HDC
 
@@ -672,9 +673,25 @@ proc newPopupWindow*(background: ColorRGBX): PopupWindow =
   result.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW or WS_EX_TOPMOST or WS_EX_NOACTIVATE,
     cast[ptr WCHAR](cls[0].addr), nil, WS_POPUP, 0, 0, 1, 1, 0, 0, inst, nil)
   result.dc = GetDC(result.hwnd)
+  popupHwnds.add result.hwnd
+
+proc underOwnWindow(h: HWND): bool =
+  ## Whether the player or one of its dialogs ranks above popup h. Popups are
+  ## topmost, so only the topmost windows above them are walked: few.
+  let me = GetCurrentThreadId()
+  var w = GetWindow(h, GW_HWNDPREV)
+  while w != 0:
+    if w notin popupHwnds and IsWindowVisible(w) != 0 and
+        GetWindowThreadProcessId(w, nil) == me:
+      return true
+    w = GetWindow(w, GW_HWNDPREV)
 
 proc show*(p: PopupWindow, pos, size: IVec2) =
-  if pos != p.pos or size != p.size:
+  ## Every frame while shown. Raised when mapped and whenever our own window
+  ## got above it: a topmost (On Top) player activated by the click that
+  ## opens a menu goes to the top of the topmost band, over a popup that kept
+  ## its old place there (shown again at the same spot, it isn't moved).
+  if pos != p.pos or size != p.size or not p.mapped or underOwnWindow(p.hwnd):
     p.pos = pos
     p.size = size
     discard SetWindowPos(p.hwnd, HWND_TOPMOST, pos.x, pos.y, size.x, size.y,
