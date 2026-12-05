@@ -62,6 +62,8 @@ type
     kind*: LibraryKind = lkAll
     exts*: seq[string]             # lkCustom's types, lower case, no dot
     hidden*: bool                  # left out of the panel's list, of All and of searches
+    nameParents*: Table[string, int]  # a listed folder's (normPath) parent named beside it, as
+                                      # folders up (Name After); not there: automatic
 
   SavedTransform* = object
     ## Pan, rotate & zoom state, kept when "Remember last pan, rotation
@@ -92,6 +94,16 @@ type
     seekWaveform*: bool = false    # the seek bar shows the sound's waveform
     waveformHeight*: float = 64    # pixels, the seek bar's height with it, dragged up by its top edge
     seekMarks*: bool = true        # chapters, bookmarks and loop marks drawn on the seek bar
+    loopSnapBookmarks*: bool = true  # Edit Loop's Snap to: loop marks dragged snap to bookmarks,
+    loopSnapChapters*: bool = true   # to chapters,
+    loopSnapKeyframes*: bool = false # to the video's I-frames (keyframes),
+    loopSnapZero*: bool = false      # to the sound's zero crossings,
+    loopSnapEnds*: bool = false      # and to the file's start and end
+    bmSnapLoop*: bool = true         # Edit Bookmark's Snap to: the bookmark dragged snaps to loop marks,
+    bmSnapChapters*: bool = true     # to chapters,
+    bmSnapKeyframes*: bool = false   # to the video's I-frames,
+    bmSnapZero*: bool = false        # to the sound's zero crossings,
+    bmSnapEnds*: bool = false        # and to the file's start and end
     showControls*: bool = true
     showStatus*: bool = true
     showPlaylist*: bool = false
@@ -109,6 +121,7 @@ type
     playlistGroups*: bool = false          # a header over each run of entries whose playlistGroupPattern reads the same
     playlistGroupPattern*: string = DefaultGroupPattern  # foobar2000 title formatting (folderpics.formatTitle)
     showRunLog*: bool = false
+    plugins*: Table[string, bool]  # View > Plugins...: on or off by plugin id; not there: its default
     showSubEditor*: bool = false
     subEditorHeight*: float = 300  # pixels, changed by dragging its bottom edge
     subFindCase*: bool = false     # the subtitle editor's search matches case

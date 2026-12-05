@@ -177,6 +177,8 @@ type
     runFrom: int            ## the first walk of the scan under way (or last made)
     readDone: int           ## tags read since the reading last ran out of files
     stopped*: bool          ## the scan was cancelled: no tags are read until the next walk
+    rootTags*: Table[string, string]  ## listed folders named with a parent ("UnrealGold/Music"): their
+                                      ## in: tags' and folder groups' name (setRootTags)
 
 var
   sh: Shared
@@ -1242,6 +1244,11 @@ proc parseQuery*(s: string): Query =
     result.terms.add t
     result.empty = false
 
+proc filters*(q: Query): bool =
+  ## Whether q looks for something (text, a tag, format:, size...) rather
+  ## than only picking where (within:, exclude:, in:, hidden).
+  q.terms.len > 0 or q.formats.len > 0
+
 proc libraryNamed*(libs: seq[Library], value: string, hidden: bool): seq[int] =
   ## The libraries a within:/exclude: value names: the one of that name (any
   ## case), else every one whose name begins with it.
@@ -1342,6 +1349,17 @@ proc cmpRange(op: CmpOp, v, lo, hi: float): bool =
   of coGt: v >= hi
   of coLt: v < lo
 
+proc setRootTags*(ix: LibIndex, tags: Table[string, string]) =
+  ## The listed folders named with a parent (FolderTree.tagName), every
+  ## library's: in: tags and folder groups go by them.
+  if tags == ix.rootTags: return
+  ix.rootTags = tags
+  inc ix.gen  # the folders' names files are found by changed
+
+proc rootName*(ix: LibIndex, root: string): string =
+  ## How in: tags and folder groups name a listed folder (rootTags).
+  if ix != nil: ix.rootTags.getOrDefault(root, root.lastPathPart) else: root.lastPathPart
+
 proc foldersOf(ix: LibIndex, path: string): string =
   ## The folders a file lies in below the outermost listed folder holding
   ## it ("Artist/Album"); a file listed as such, outside any, its folder's
@@ -1364,15 +1382,16 @@ proc hayOf(f: LibFile, ix: LibIndex = nil): string =
 
 proc dirsOf(f: LibFile, ix: LibIndex = nil): string =
   ## The folders an in: tag is looked for in: the outermost listed folder
-  ## holding the file and those below it down to the file's, each as
-  ## folderValue makes it, between slashes ("/music/artist/album/").
+  ## holding the file (with its parent when named so, rootTags) and those
+  ## below it down to the file's, each as folderValue makes it, between
+  ## slashes ("/music/artist/album/").
   var root = ""
   if ix != nil:
     for p, r in ix.roots:
       if not r.isFile and f.path.under(p) and (root.len == 0 or p.len < root.len): root = p
   let dir = f.path.parentDir
   let inner = if root.len == 0 or dir.len <= root.len: "" else: dir[root.len .. ^1]
-  let v = folderValue((if root.len > 0: root.lastPathPart else: dir.lastPathPart) & "/" & inner)
+  let v = folderValue((if root.len > 0: ix.rootName(root) else: dir.lastPathPart) & "/" & inner)
   "/" & v & "/"
 
 proc inFolders(q: Query, f: LibFile, dirs: string): bool =
@@ -1581,7 +1600,7 @@ proc groupLabel*(ix: LibIndex, path: string): string =
   let dir = path.parentDir
   if root.len == 0 or not dir.under(root): return dir.lastPathPart
   let rel = dir.relativePath(root)
-  result = root.lastPathPart
+  result = ix.rootName(root)
   if rel.len > 0 and rel != ".": result.add " / " & rel.replace($DirSep, " / ")
 
 proc groupRows*(ix: LibIndex, rows: var seq[int32]): seq[tuple[label, dir: string, count: int]] =
@@ -1606,6 +1625,23 @@ type
     tops*: seq[string]                  ## its listed folders holding any, in name order
     kids*: Table[string, seq[string]]   ## a folder's subfolders holding any, in name order
     count*: Table[string, int]          ## files in a folder and below
+    parents*: Table[string, string]     ## a listed folder's parent named beside it: one sharing
+                                        ## its name with another's, or picked (Name After)
+
+proc ancestorName*(path: string, up: int): string =
+  ## The name of the folder up folders above path ("" past the top).
+  var d = path
+  for _ in 1 .. up:
+    let p = d.parentDir
+    if p.len == 0 or p == d: return ""
+    d = p
+  d.lastPathPart
+
+proc tagName*(t: FolderTree, top: string): string =
+  ## A listed folder as in: tags and folder groups name it: with its
+  ## parent's name before it when one is shown beside it.
+  let p = t.parents.getOrDefault(top)
+  if p.len > 0: p & "/" & top.lastPathPart else: top.lastPathPart
 
 proc folderTree*(ix: LibIndex, l: Library): FolderTree =
   var dirs: seq[string]
@@ -1641,6 +1677,24 @@ proc folderTree*(ix: LibIndex, l: Library): FolderTree =
   for t in tops:
     if t in result.count: result.tops.add t
   result.tops.sort(byName)
+  # Listed folders of one name: each with the nearest parent whose name
+  # none of the others has at that height. A parent picked goes first.
+  for t in result.tops:
+    let up = l.nameParents.getOrDefault(t)
+    if up > 0 and ancestorName(t, up).len > 0: result.parents[t] = ancestorName(t, up)
+  for t in result.tops:
+    if t in result.parents: continue
+    let name = unicode.toLower(t.lastPathPart)
+    let others = result.tops.filterIt(it != t and unicode.toLower(it.lastPathPart) == name)
+    if others.len == 0: continue
+    var up = 1
+    while true:
+      let mine = ancestorName(t, up)
+      if mine.len == 0: break
+      if others.allIt(unicode.toLower(ancestorName(it, up)) != unicode.toLower(mine)):
+        result.parents[t] = mine
+        break
+      inc up
   for k in result.kids.mvalues: k.sort(byName)
 
 proc children*(t: FolderTree, folder: string): seq[string] =
@@ -1662,7 +1716,7 @@ proc folderTag*(t: FolderTree, folder: string): string =
       break
   if top.len == 0: return folder.lastPathPart.replace(",", "")
   var names: seq[string]
-  if t.tops.len > 1: names.add top.lastPathPart
+  if t.tops.len > 1: names.add t.tagName(top)
   if folder.len > top.len:
     for n in folder[top.len .. ^1].split({DirSep, AltSep}):
       if n.len > 0: names.add n

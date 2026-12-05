@@ -13,6 +13,9 @@ import appimage, mpv, videogl, xwin, config, dialogs, theme, ui, menutree, playe
 from coverart import pictures
 from assoc import loadAssocItems, updateRegistration
 import wsaud, m2c, vgm
+from loopclips import nil  # its request/poll/cancel would clash with waveform's
+import plugins
+from modarchive import nil  # its poll/cancel/running would clash with others'
 from folderpics import formatTitle, fileFields
 from std/uri import encodeUrl, decodeUrl, parseUri, decodeQuery, UriParseError
 when defined(posix): from std/posix import access, W_OK
@@ -37,6 +40,8 @@ const
   TypesSize = ivec2(600, 600)   ## Options > Libraries > Custom...
   NewPlayerArg = "--new-player" ## files opened in a player of their own, never handed to a running one
   RenameSize = ivec2(400, 178)
+  LoopEditSize = ivec2(540, 186)
+  LoopMin = 0.01  ## seconds: the shortest loop Edit Loop's marks leave
   JumpSize = ivec2(340, 120)
   CommandsSize = ivec2(880, 560)
   YtdlpSize = ivec2(460, 176)
@@ -130,7 +135,15 @@ type
 
   Overlay = enum
     ovNone, ovOptions, ovProperties, ovShortcuts, ovAbout, ovRename, ovCommands, ovSync,
-    ovYtdlp, ovEmbed, ovUpdate, ovTags, ovPalette, ovConfirm, ovJumpTo
+    ovYtdlp, ovEmbed, ovUpdate, ovTags, ovPalette, ovConfirm, ovJumpTo, ovPlugins
+
+  MarkDrag = enum
+    ldNone, ldA, ldB, ldBoth,  ## Edit Loop open: what of the loop the seek bar drags,
+    ldBookmark                 ## Edit Bookmark open: its bookmark
+
+  SnapKind = enum
+    ## What a mark dragged on the seek bar snaps to (Snap to).
+    skBookmarks, skLoop, skChapters, skKeyframes, skZero, skEnds
 
   YtMode = enum
     ymInstall, ymUpdate, ymBusy, ymFailed  ## what the yt-dlp window asks or shows
@@ -157,6 +170,30 @@ type
 
   AfterCurrent = enum
     acOff, acStop, acPause  ## the Stop and Pause buttons' "... after current": one at a time
+
+  PluginHooks = object
+    ## What a plugin (plugins) adds to the player, each nil for nothing;
+    ## called only while it's turned on in View > Plugins...
+    id: string
+    runMenu: proc (m: MenuNode)       ## fills its submenu of Run
+    videoMenu: proc (m: MenuNode)     ## contextual items on top of the video's menu
+    playlistMenu: proc (m: MenuNode, paths: seq[string])  ## and of the playlist's, for those entries
+    next: proc (ended: bool): bool    ## Next pressed, or the playing playlist over (ended):
+                                      ## true when it takes it on
+    takeLinks: proc (links: seq[string]): seq[string]  ## links dropped: those it leaves
+                                      ## to open as usual (the rest it acts on)
+    tick: proc ()                     ## every iteration
+    turnedOff: proc ()                ## turned off in View > Plugins...
+
+  ModArc = ref object
+    ## The ModArchive Music plugin (modarchive).
+    playing: bool                     ## Run > ModArchive Music > Play is on
+    job: modarchive.FetchJob          ## a random module being fetched
+    pick: modarchive.FetchJob         ## a module a dropped link named, to play once fetched
+    ready: modarchive.Module          ## fetched ahead, in no playlist yet (id 0: none)
+    want: bool                        ## one is to play as soon as it's fetched
+    failures: int                     ## fetches failed in a row
+    retryAt: float                    ## no fetch before then, after a failure
 
   LibCtx = enum
     lcLibrary, lcFolder, lcBlank, lcFiles, lcHeader  ## where in the Library panel its menu was opened
@@ -538,6 +575,9 @@ type
     libCtxFolder: string      ## and its folder right-clicked (lcFolder)
     libTrees: Table[string, FolderTree]  ## each library's folders, by its name
     libFoldFiles, libFoldTree: FoldAnim  ## a folder opening or closing in the files' list, in the tree
+    libSearchFolds: seq[string]  ## while searching (filters): the groups collapsed, by label, all open at first
+    libSearchFor: string      ## the search they're for
+    libSearchOn: bool         ## whether it filters (libSearchFolds apply, not the saved ones)
     libTreesKey, libTreesMoving: string  ## what they were made from: the libraries, the index
     libTreesAt: float
     libSuggest: int           ## the search suggestion highlighted
@@ -776,6 +816,37 @@ type
     followPrevT: float        ## slave: following's last target time
     followWrapped: bool       ## slave: the master looped, our file must jump back
     followSettleAt: float     ## slave: drift is played off from then on (after a loop)
+    leWin: Window             ## the Edit Loop window, created on first use; shown
+    leSk: Silky               ## alongside the player, not over it
+    leUi: Ui
+    leText: array[2, string]  ## its Time fields, A and B
+    # The sound around loop mark A, B and the bookmark Edit Bookmark edits
+    # (loopclips' slots), for zero crossings and the audio similitude.
+    leClips: array[loopclips.Slots, loopclips.Clip]
+    leAsked: array[loopclips.Slots, loopclips.Clip]  ## asked for, not in yet (key, t0, t1); key "" none
+    leAskedAt: array[loopclips.Slots, float]
+    leCross: array[loopclips.Slots, int]  ## a zero crossing waiting for the sound: 1 next,
+                              ## -1 previous, 2 the nearest (a drag's Snap to > Zero Crossings)
+    leSimKey: string          ## what leSim was measured of; "" none
+    leSim: float              ## the audio similitude last measured (loopclips.similitude)
+    leSimAt: float            ## when
+    leMenus: MenuSystem       ## its Snap to menu (popups of their own, like the main ones)
+    leMenuOpenedAt: float
+    renMenus: MenuSystem      ## Edit Bookmark's Snap to menu
+    renMenuOpenedAt: float
+    leKeys: seq[float]        ## Snap to > I-frames: the video's keyframes, in order
+    leFrames: seq[float]      ## and all its frames (Edit Loop's I-Frame column)
+    leKeysKey: string         ## what they're of, file|stream, listed or being listed; "" none
+    leKeysDone: bool          ## listed (else being listed)
+    leKeysErr: string         ## why no keyframes were
+    dragZero: array[loopclips.Slots, bool]  ## a mark dragged goes to the nearest zero crossing on release
+    bmDragT: float            ## the bookmark being dragged: where, set on release
+    bmDragExact: bool         ## snapped there: not moved onto the nearest frame
+    bmDragFrom: tuple[x: float32, t: float]  ## the pointer and its time at the press
+    markDrag: MarkDrag        ## being dragged on the seek bar
+    markHover: MarkDrag       ## under the pointer there, to drag
+    loopDragA, loopDragB: float  ## the marks as dragged, set on release
+    loopDragFrom: tuple[x: float32, a, b: float]  ## the pointer and marks at the press
     eqWin: Window             ## the Equalizer window, created on first use; shown
     eqSk: Silky               ## alongside the player, not over it
     eqUi: Ui
@@ -788,6 +859,12 @@ type
     eqTipBand: int            ## a band moved by key or wheel: its value shown
     eqTipUntil: float         ## until then
     syncDlg: SyncDialog       ## Synchronize > Properties, its window created on first use
+    plugDlg: PluginsDialog    ## View > Plugins..., its window created on first use
+    plugWin: Window
+    plugSk: Silky
+    plugUi: Ui
+    plugins: seq[PluginHooks] ## every plugin's hooks, whether it's on or not (pluginsOn)
+    modArc: ModArc
     syncWin: Window
     syncSk: Silky
     syncUi: Ui
@@ -1893,6 +1970,12 @@ proc setLoopMark(a: App, isB: bool, t: float) =
   if a.loopReady and not had: a.abLoop = true
   a.applyAbLoop()
   a.osd((if isB: "Loop B: " else: "Loop A: ") & fmtTime(t, a.cfg.showMillis, a.player.duration))
+
+proc loopEditOpen(a: App): bool = a.leWin != nil and a.leWin.visible
+
+proc shownLoop(a: App): tuple[a, b: float] =
+  ## The loop's marks as shown: as dragged on the seek bar while they are.
+  if a.markDrag != ldNone: (a.loopDragA, a.loopDragB) else: (a.loopA, a.loopB)
 
 proc unsetLoopMark(a: App, isB: bool) =
   ## Removes mark A or B, which also ends the loop.
@@ -3484,10 +3567,21 @@ proc playFolderFile(a: App, f: string) =
   else:
     a.inTab(s): go()
 
+proc pluginsOn(a: App): seq[PluginHooks] =
+  ## The plugins turned on in View > Plugins...
+  a.plugins.filterIt(a.cfg.pluginOn(it.id))
+
+proc pluginsNext(a: App, ended: bool): bool =
+  ## Next, or the end of the playing playlist (ended): a plugin turned on
+  ## may take it on (ModArchive Music's next random song).
+  for p in a.pluginsOn:
+    if p.next != nil and p.next(ended): return true
+
 proc navigateLocal(a: App, dir: int) =
   ## Previous/next: walks the playing playlist (the queue first, going on),
-  ## or the folder when the file is all it holds.
+  ## or the folder when the file is all it holds. A plugin may take Next on.
   if dir > 0 and a.playQueued(): return
+  if dir > 0 and a.pluginsNext(false): return
   var folder = false
   a.inPlaying:
     if a.playlist.len > 1:
@@ -4236,6 +4330,214 @@ proc openFolder(a: App, dir: string) =
   when defined(windows): a.spawn("explorer.exe", dir)
   else: a.spawn("xdg-open", dir)
 
+proc openInBrowser(a: App, url: string) =
+  ## Opens a web page in the default browser.
+  when defined(windows): a.spawn("explorer.exe", url)
+  else: a.spawn("xdg-open", url)
+
+# --- plugins: ModArchive Music --------------------------------------------------
+# Random modules from modarchive.org (modarchive), each fetched into the cache
+# and put at the end of the Default playlist: at once when Play is turned on,
+# then one ahead while a song plays (fetched as it starts, added as it's about
+# to end, for the playlist to go on to it), or as Next is pressed on the last.
+
+const ModArcAhead = 10.0
+  ## Seconds before a song's end that the next one goes in the playlist.
+
+proc modArcLast(a: App): bool =
+  ## A module from the archive plays, the last entry of the Default playlist
+  ## (the playlist would end with it), nothing queued after it.
+  let ti = a.tabPlaying
+  if ti notin 0 ..< a.tabs.len or not a.tabs[ti].scratch or a.queue.len > 0: return
+  modarchive.moduleIdOf(a.playingEntry) > 0 and a.playingIndex == a.playingCount - 1
+
+proc modArcKept(a: App): HashSet[string] =
+  ## The modules the cache keeps: those in a playlist, and the one fetched ahead.
+  for i in 0 ..< a.tabs.len:
+    for e in a.tabEntries(i):
+      if modarchive.moduleIdOf(e) > 0: result.incl e
+  if a.modArc.ready.id != 0: result.incl a.modArc.ready.path
+
+proc modArcAdd(a: App, module: modarchive.Module, play: bool) =
+  ## A module goes at the end of the Default playlist, and plays when `play`.
+  if a.editLocked: return
+  let path = module.path
+  let title = module.title
+  let s = a.scratchTab
+  a.inTab(s):
+    let i = a.insertEntries(@[path], label = "ModArchive: add")
+    if play: a.playIndex(i)
+  if play and title.len > 0: a.osd("ModArchive: " & title, 3)
+
+proc modArcDeliver(a: App, play: bool) =
+  ## The module fetched ahead goes at the end of the Default playlist, and
+  ## plays when `play`.
+  let m = a.modArc
+  if m.ready.id == 0 or a.editLocked: return
+  let module = m.ready
+  m.ready = modarchive.Module()
+  a.modArcAdd(module, play)
+
+proc modArcTick(a: App) =
+  let m = a.modArc
+  # A module a dropped link named: it plays as it comes.
+  if modarchive.poll(m.pick):
+    let j = m.pick
+    m.pick = nil
+    if j.error.len == 0:
+      a.modArcAdd(j.module, play = true)
+      modarchive.prune(a.modArcKept)
+    else: a.osd("ModArchive: " & j.error, OsdError)
+  if modarchive.poll(m.job):
+    let j = m.job
+    m.job = nil
+    if j.error.len == 0:
+      m.ready = j.module
+      m.failures = 0
+      modarchive.prune(a.modArcKept)
+    elif m.playing:
+      inc m.failures
+      m.retryAt = now() + min(60.0, 5.0 * m.failures.float)
+      if m.failures >= 5:
+        m.playing = false
+        m.want = false
+        a.osd("ModArchive: " & j.error & "; gave up", OsdError)
+      elif m.want: a.osd("ModArchive: " & j.error & "; trying again...", OsdError)
+  if not m.playing: return
+  if m.ready.id == 0:
+    if m.job == nil and now() >= m.retryAt: m.job = modarchive.fetchRandom()
+    return
+  if m.want:
+    m.want = false
+    a.modArcDeliver(play = true)
+  elif a.modArcLast and not a.fileLoops:
+    # About to end: the next one goes in, the playlist goes on to it.
+    let p = a.player
+    if p.loaded and not p.stopped and p.duration > 0 and
+       (p.duration - p.timePos) / max(p.speed, 0.01) < ModArcAhead:
+      a.modArcDeliver(play = false)
+
+proc modArcRandomNow(a: App) =
+  ## A random song plays now: the one fetched ahead, else the next fetched.
+  let m = a.modArc
+  if m.ready.id != 0: a.modArcDeliver(play = true)
+  else:
+    m.want = true
+    m.retryAt = 0
+    a.osd("ModArchive: finding a random song...", 3)
+
+proc modArcPlay(a: App, on: bool, random = true) =
+  ## Run > ModArchive Music > Play: on, a random song plays at once (unless
+  ## not `random`: a dropped link's module is to play instead).
+  let m = a.modArc
+  if on and a.editLocked:
+    a.osd("The playlist follows the synchronized group's master")
+    return
+  m.playing = on
+  m.failures = 0
+  m.retryAt = 0
+  if on:
+    if random: a.modArcRandomNow()
+  else:
+    m.want = false
+    modarchive.cancel(m.job)
+    modarchive.cancel(m.pick)
+    m.job = nil
+    m.pick = nil
+    a.osd("ModArchive: off")
+
+proc modArcTakeLinks(a: App, links: seq[string]): seq[string] =
+  ## Links to modarchive.org dropped on the player: Play on, and the module
+  ## one names plays (fetched first), else a random one; the others are left.
+  var ids: seq[int]
+  for l in links:
+    let id = modarchive.linkModuleId(l)
+    if id < 0: result.add l
+    else: ids.add id
+  if ids.len == 0: return
+  let m = a.modArc
+  if a.editLocked:
+    a.osd("The playlist follows the synchronized group's master")
+    return
+  let named = ids.filterIt(it > 0)
+  if named.len > 0:
+    # The first module named; a random one waiting to play gives way to it.
+    if not m.playing: a.modArcPlay(true, random = false)
+    m.want = false
+    modarchive.cancel(m.pick)
+    m.pick = modarchive.fetchModule(named[0])
+    a.osd("ModArchive: fetching module " & $named[0] & "...", 3)
+  elif not m.playing: a.modArcPlay(true)
+  else: a.modArcRandomNow()  # on already: the next random song, now
+
+proc modArcNext(a: App, ended: bool): bool =
+  ## Next on the last song (or its end, should the next one not have come
+  ## in time): the next random one, at once when fetched ahead.
+  let m = a.modArc
+  if not m.playing or not a.modArcLast: return false
+  a.modArcRandomNow()
+  true
+
+proc openSongPages(a: App, paths: seq[string]) =
+  ## Open Song in Browser: the archive's page of each module (10 at most).
+  var n = 0
+  for path in paths:
+    let id = modarchive.moduleIdOf(path)
+    if id == 0: continue
+    a.openInBrowser(modarchive.pageUrl(id))
+    inc n
+    if n == 10: break
+
+proc songPagesItem(a: App, m: MenuNode, paths: seq[string]) =
+  let songs = paths.filterIt(modarchive.moduleIdOf(it) > 0)
+  if songs.len == 0: return
+  m.item("Open Song in Browser" & (if songs.len > 1: &" ({min(songs.len, 10)} songs)" else: ""),
+    action = proc () = a.openSongPages(songs))
+
+proc modArcPlugin(a: App): PluginHooks =
+  a.modArc = ModArc()
+  PluginHooks(id: "modarchive",
+    runMenu: proc (m: MenuNode) =
+      m.check("Play", checked = a.modArc.playing, action = proc () =
+        a.modArcPlay(not a.modArc.playing)),
+    videoMenu: proc (m: MenuNode) =
+      if a.player.loaded: a.songPagesItem(m, @[a.player.path]),
+    playlistMenu: proc (m: MenuNode, paths: seq[string]) = a.songPagesItem(m, paths),
+    next: proc (ended: bool): bool = a.modArcNext(ended),
+    takeLinks: proc (links: seq[string]): seq[string] = a.modArcTakeLinks(links),
+    tick: proc () = a.modArcTick(),
+    turnedOff: proc () =
+      if a.modArc.playing: a.modArcPlay(false))
+
+# --- plugins ----------------------------------------------------------------------
+
+proc loadPlugins(a: App) =
+  ## Every plugin's hooks, in Plugins' order (plugins).
+  for info in Plugins:
+    case info.id
+    of "modarchive": a.plugins.add a.modArcPlugin()
+    else: discard
+
+proc togglePlugin(a: App, id: string) =
+  ## View > Plugins...: turns it on or off; off, it stops what it was doing.
+  let on = not a.cfg.pluginOn(id)
+  a.cfg.setPluginOn(id, on)
+  a.cfg.save()
+  if not on:
+    for p in a.plugins:
+      if p.id == id and p.turnedOff != nil: p.turnedOff()
+
+proc pluginsTakeLinks(a: App, links: seq[string]): seq[string] =
+  ## Links dropped on the player: the plugins turned on act on theirs; the
+  ## rest are opened as usual.
+  result = links
+  for p in a.pluginsOn:
+    if p.takeLinks != nil and result.anyIt(it.contains("://")): result = p.takeLinks(result)
+
+proc tickPlugins(a: App) =
+  for p in a.pluginsOn:
+    if p.tick != nil: p.tick()
+
 when defined(windows):
   proc runPowerAction(a: App) =
     case a.afterPlayback
@@ -4309,7 +4611,7 @@ proc afterEof(a: App) =
     elif a.plIndex + 1 < a.playlist.len:
       a.playIndex(a.plIndex + 1)
     else: over = true
-  if over: a.runAfterPlayback()
+  if over and not a.pluginsNext(true): a.runAfterPlayback()
 
 proc shortAudioPad(a: App): float =
   ## Seconds of silence owed after this file: it is a very short audio file
@@ -8355,6 +8657,26 @@ proc showDialog(a: App, w: Window, size: IVec2, minSize = ivec2(0, 0)) =
   w.visible = true
   w.activate()
 
+proc showDialogClear(a: App, w: Window, size: IVec2) =
+  ## Shows a dialog as showDialog does, but moved up off the seek bar when
+  ## it would cover it, as far as the monitor leaves room: the marks it edits
+  ## drag on the bar meanwhile (Edit Loop, Edit Bookmark).
+  let sz = a.px(size)
+  let m = monitorAt(a.window.pos + a.window.size div 2)
+  var pos = a.window.framePos + (a.window.size - sz) div 2
+  if a.cfg.showSeekBar and a.seekRect.h > 0:
+    # The dialog's frame is taken as the main window's (as in showDialog).
+    let deco = a.window.pos - a.window.framePos  # left and top borders
+    let outerH = deco.y + sz.y + deco.x          # the bottom border as a side one
+    let barTop = a.window.pos.y + int32(floor(a.px(a.seekRect).y))
+    if pos.y + outerH > barTop - 8:
+      pos.y = max(barTop - 8 - outerH, m.pos.y)
+  pos.x = clamp(pos.x, m.pos.x, max(m.pos.x, m.pos.x + m.size.x - sz.x))
+  pos.y = clamp(pos.y, m.pos.y, max(m.pos.y, m.pos.y + m.size.y - sz.y))
+  w.placeDialog(pos, sz)
+  w.visible = true
+  w.activate()
+
 proc uiScale(a: App): float32 = float32(clamp(a.cfg.uiScale, 50, 300) / 100)
 
 proc applyUiScale(a: App) =
@@ -8365,19 +8687,21 @@ proc applyUiScale(a: App) =
   discard a.rememberAvsWinSize()  # at the old scale
   let (img, atlas) = buildAtlas(s)
   (a.atlasImg, a.atlas) = (img, atlas)
-  for sk in [a.sk, a.optSk, a.renSk, a.jmpSk, a.cmdSk, a.pickSk, a.syncSk, a.ytSk, a.embSk, a.cfmSk, a.upSk, a.eqSk,
-             a.tagSk, a.avsSk, a.typesSk]:
+  for sk in [a.sk, a.optSk, a.renSk, a.jmpSk, a.cmdSk, a.pickSk, a.syncSk, a.plugSk, a.ytSk, a.embSk, a.cfmSk, a.upSk, a.eqSk,
+             a.leSk, a.tagSk, a.avsSk, a.typesSk]:
     if sk == nil: continue
     (sk.image, sk.atlas, sk.builder) = (img, atlas, AtlasBuilder(nil))
     sk.uiScale = s
     sk.atlasScale = s
     sk.uploadAtlas()
   for (w, size) in [(a.optWin, OptionsSize), (a.renWin, RenameSize), (a.jmpWin, JumpSize), (a.cmdWin, CommandsSize),
-                    (a.syncWin, SyncSize), (a.ytWin, YtdlpSize), (a.embWin, EmbedSize),
+                    (a.syncWin, SyncSize), (a.plugWin, PluginsSize), (a.ytWin, YtdlpSize), (a.embWin, EmbedSize),
                     (a.cfmWin, a.cfmSize),
                     (a.tagWin, TagSize),
-                    (a.upWin, UpdateSize), (a.eqWin, EqualizerSize)]:
-    if w != nil and w.visible: a.showDialog(w, size)
+                    (a.upWin, UpdateSize), (a.eqWin, EqualizerSize), (a.leWin, LoopEditSize)]:
+    if w == nil or not w.visible: continue
+    if w == a.renWin or w == a.leWin: a.showDialogClear(w, size)
+    else: a.showDialog(w, size)
   if a.avsWin != nil and a.avsWin.visible:
     a.showDialog(a.avsWin, a.avsWinSize, AvsMinSize)
   if a.pickWin != nil and a.pickWin.visible:
@@ -8410,8 +8734,10 @@ proc showRename(a: App, i: int) =
   # Type right away, the caret after the current name.
   a.renUi.focusId = "ren-name"
   a.renUi.focusFresh = true
-  a.showDialog(a.renWin, RenameSize)
+  a.showDialogClear(a.renWin, RenameSize)
   a.overlay = ovRename
+
+proc dropSlots(a: App, slots: set[0 .. loopclips.Slots - 1])  # Edit Loop, below
 
 proc closeRename(a: App, keep = false) =
   ## Closes the Edit Bookmark dialog; unless kept, as on Cancel, the
@@ -8421,6 +8747,11 @@ proc closeRename(a: App, keep = false) =
     a.renTime = a.renOrigTime
   # Playback too, when Preview moved it.
   if not keep and a.renSeeked and a.renPath == a.player.path: a.seekTo(a.renOrigPos)
+  # A drag of it on the seek bar ends there, and its sound goes.
+  if a.markDrag == ldBookmark: a.markDrag = ldNone
+  if a.markHover == ldBookmark: a.markHover = ldNone
+  a.renMenus.close()
+  a.dropSlots({2})
   a.renUi.focusId = ""
   a.overlay = ovNone
   if a.renWin.visible:
@@ -8700,6 +9031,24 @@ proc closeSyncProps(a: App) =
     a.syncWin.visible = false
     a.window.activate()
 
+proc showPlugins(a: App) =
+  ## Opens View > Plugins...: each plugin turned on or off, at once.
+  a.menus.close()
+  if a.overlay notin {ovNone, ovPlugins}: a.closeDialogs()
+  if a.plugWin == nil:
+    (a.plugWin, a.plugSk, a.plugUi) = a.newDialogWindow("Plugins", PluginsSize)
+    a.plugDlg = PluginsDialog()
+  a.plugUi.focusId = ""
+  a.showDialog(a.plugWin, PluginsSize)
+  a.overlay = ovPlugins
+
+proc closePlugins(a: App) =
+  a.plugUi.focusId = ""
+  a.overlay = ovNone
+  if a.plugWin.visible:
+    a.plugWin.visible = false
+    a.window.activate()
+
 # --- Playlist > Properties ----------------------------------------------------
 # The selected files' tags, edited in a window of their own (tagdlg) and
 # written with TagLib (tagedit) on OK or Apply.
@@ -8827,6 +9176,262 @@ proc toggleEqualizer(a: App) =
     a.eqWin.placeDialog(a.eqPos, a.px(EqualizerSize))
     a.eqWin.visible = true
     a.eqWin.activate()
+
+# --- Edit Loop -----------------------------------------------------------------
+# The seek bar menu's Edit Loop...: the A-B loop's marks typed in, or moved to
+# zero crossings, and how alike the sound is at the loop's two ends
+# (loopclips). While it's open the marks, and the line between them, drag on
+# the seek bar; while Edit Bookmark is, its bookmark does. Each has a Snap to
+# menu for what they snap to.
+
+proc bindAct[T](f: proc (x: T), x: T): proc () =
+  ## Binds a value to an action. Closures made directly in a loop would share
+  ## the loop's variables; building them here gives each item its own copy.
+  result = proc () = f(x)
+
+proc renMoveTo(a: App, t: float)  # Edit Bookmark, below
+proc renMoveExact(a: App, t: float)  # Edit Bookmark, below
+
+proc leTexts(a: App) =
+  ## Its Time fields as the marks are shown.
+  let (la, lb) = a.shownLoop
+  let dur = a.player.duration
+  a.leText = [fmtTime(la, true, dur), fmtTime(lb, true, dur)]
+
+proc setLoop(a: App, la, lb: float) =
+  ## Edit Loop's marks: A before B by LoopMin at least, both in the file.
+  let dur = a.player.duration
+  let lb = clamp(lb, LoopMin, if dur > 0: dur else: Inf)
+  let la = clamp(la, 0, lb - LoopMin)
+  if la != a.loopA or lb != a.loopB:
+    (a.loopA, a.loopB) = (la, lb)
+    a.applyAbLoop()
+  a.leTexts()
+
+proc showLoopEdit(a: App) =
+  ## Opens the Edit Loop window, or brings it up. Not a dialog the player
+  ## waits on: both stay in use, as with the Equalizer.
+  a.menus.close()
+  if not a.loopReady: return
+  a.leTexts()
+  (a.leCross[0], a.leCross[1]) = (0, 0)
+  if a.leWin == nil:
+    (a.leWin, a.leSk, a.leUi) = a.newDialogWindow("Edit Loop", LoopEditSize, modal = false)
+  if a.leWin.visible: a.leWin.activate()
+  else: a.showDialogClear(a.leWin, LoopEditSize)
+
+proc dropSlots(a: App, slots: set[0 .. loopclips.Slots - 1]) =
+  ## Forgets the sound of slots and stops decoding it.
+  loopclips.cancel(slots)
+  for slot in slots:
+    a.leCross[slot] = 0
+    a.dragZero[slot] = false
+    a.leAsked[slot] = loopclips.Clip()
+    a.leClips[slot] = loopclips.Clip()
+
+proc closeLoopEdit(a: App) =
+  ## Hides it; a drag under way ends where it is.
+  if a.markDrag in {ldA, ldB, ldBoth}:
+    a.markDrag = ldNone
+    a.setLoop(a.loopDragA, a.loopDragB)
+  if a.markHover in {ldA, ldB, ldBoth}: a.markHover = ldNone
+  a.leUi.focusId = ""
+  a.leMenus.close()
+  a.dropSlots({0, 1})
+  a.leWin.visible = false
+  a.window.activate()
+
+proc leSound(a: App): tuple[src: WaveSource, key: string, fromStart: bool] =
+  ## The sound Edit Loop looks at, the waveform's (waveSource); key "" when
+  ## none is on disk (a link, no audio track). Westwood .aud and tracker
+  ## modules are decoded from their start: ffmpeg's seeks in them land off.
+  let src = a.waveSource
+  (src, loopclips.sourceKey(src), a.player.source.startsWith("mmpaud://") or a.isModule)
+
+proc leVideo(a: App): string =
+  ## The video playing as Snap to > I-frames lists it, file|stream (counting
+  ## the file's video streams only); "" when it's cover art or not on disk.
+  let p = a.player
+  if not p.hasRealVideo or p.path.contains("://") or p.path.isCueEntry or
+     p.source.len > 0 and not p.source.startsWith("edl://"): return
+  var n = 0
+  for t in p.tracks:
+    if t.kind != "video": continue
+    if t.selected:
+      if t.external: return (if t.file.contains("://"): "" else: t.file & "|0")
+      return p.path & "|" & $n
+    inc n
+
+proc snapFields(a: App, bookmark: bool): array[SnapKind, ptr bool] =
+  ## The settings behind a Snap to menu's items, Edit Bookmark's or Edit
+  ## Loop's; nil for the one it hasn't (a bookmark doesn't snap to bookmarks,
+  ## loop marks don't to loop marks).
+  if bookmark:
+    [nil, a.cfg.bmSnapLoop.addr, a.cfg.bmSnapChapters.addr, a.cfg.bmSnapKeyframes.addr,
+     a.cfg.bmSnapZero.addr, a.cfg.bmSnapEnds.addr]
+  else:
+    [a.cfg.loopSnapBookmarks.addr, nil, a.cfg.loopSnapChapters.addr, a.cfg.loopSnapKeyframes.addr,
+     a.cfg.loopSnapZero.addr, a.cfg.loopSnapEnds.addr]
+
+proc snapKinds(a: App, bookmark: bool): set[SnapKind] =
+  for k, f in a.snapFields(bookmark):
+    if f != nil and f[]: result.incl k
+
+proc buildSnapMenu(a: App, bookmark: bool): MenuNode =
+  ## A Snap to menu: what the marks dragged on the seek bar snap to.
+  const Labels: array[SnapKind, string] = ["Bookmarks", "Loop Marks", "Chapters", "I-frames",
+                                           "Zero Crossings", "Start/End"]
+  result = newMenuRoot()
+  for k, f in a.snapFields(bookmark):
+    if f == nil: continue
+    result.check(Labels[k], checked = f[], action = bindAct(proc (f: ptr bool) =
+      f[] = not f[]
+      a.cfg.save(), f))
+
+proc snapButton(a: App, ui: Ui, menus: MenuSystem, id: string, r: Rect, tip: string) =
+  ## Snap to, opening its menu under it; the menu stays open as its items
+  ## are ticked, and closes once the pointer leaves it.
+  let shown = menus.contextOpen
+  if ui.textButton(id, r, "Snap to      ") and not shown:
+    menus.openContext(vec2(r.x, r.y + r.h), sticky = true, keep = r)
+  ui.icon("chevdown16", vec2(r.x + r.w - 18, r.y + r.h / 2), if shown: colAccent else: colTextDim)
+  ui.tip(r, tip)
+
+proc snapMark(a: App, t: float, slot: int, kinds: set[SnapKind], pxPerSec: float):
+    tuple[t: float, hit, zero: bool] =
+  ## A mark dragged to t on the seek bar (pxPerSec its scale), snapped as
+  ## kinds say: to the nearest chapter, bookmark or loop mark (those shown),
+  ## I-frame or the file's start or end within snapDistance (hit); failing
+  ## that, with skZero, to the nearest zero crossing in slot's sound (zero),
+  ## once it's in, else on release (dragZero). Not while Shift says not to.
+  result = (t, false, false)
+  a.dragZero[slot] = false
+  if a.cfg.snapWithShift != a.window.shift: return
+  let p = a.player
+  let dur = p.duration
+  let marks = a.cfg.seekMarks
+  var cands: seq[float]
+  if marks and skChapters in kinds:
+    for c in p.chapters: cands.add c.time
+  if marks and skBookmarks in kinds:
+    for b in a.fileBookmarks: cands.add b.time
+  if skLoop in kinds and (marks or a.abLoop and a.loopReady or a.loopEditOpen):
+    if a.hasLoopA: cands.add a.loopA
+    if a.hasLoopB: cands.add a.loopB
+  if skEnds in kinds: cands.add [0.0, dur]
+  if skKeyframes in kinds and a.leKeys.len > 0 and a.leKeysKey == a.leVideo:
+    let i = a.leKeys.lowerBound(t)  # the two either side, of what may be many
+    if i < a.leKeys.len: cands.add a.leKeys[i]
+    if i > 0: cands.add a.leKeys[i - 1]
+  var best = a.cfg.snapDistance
+  for o in cands:
+    let d = abs(o - t) * pxPerSec
+    if d <= best: (best, result.t, result.hit) = (d, o, true)
+  if result.hit or skZero notin kinds: return
+  let key = a.leSound.key
+  if key.len == 0: return
+  a.dragZero[slot] = true
+  let c = a.leClips[slot]
+  let half = loopclips.SimHalf
+  if loopclips.covers(c, key, max(0.0, t - half), if dur > 0: min(dur, t + half) else: t + half):
+    let x = loopclips.crossingNear(c, t)
+    if not math.isNaN(x): (result.t, result.zero) = (x, true)
+
+proc wantClip(a: App, slot: int, t: float, sound: tuple[src: WaveSource, key: string,
+              fromStart: bool]): bool =
+  ## Whether slot's clip has the sound around t, room for a zero crossing
+  ## either way (which holds the similitude's); asks for it when not, at most
+  ## every 0.15 s while the mark moves.
+  let dur = a.player.duration
+  let hi = if dur > 0: dur else: Inf
+  let reach = loopclips.CrossReach + 0.01
+  let (t0, t1) = (max(0.0, t - reach), min(hi, t + reach))
+  result = loopclips.covers(a.leClips[slot], sound.key, t0, t1)
+  if not result:
+    if not loopclips.covers(a.leAsked[slot], sound.key, t0, t1) and now() - a.leAskedAt[slot] >= 0.15:
+      let (c0, c1) = (max(0.0, t - loopclips.ClipHalf), min(hi, t + loopclips.ClipHalf))
+      loopclips.request(slot, sound.src, c0, c1, sound.fromStart)
+      a.leAsked[slot] = loopclips.Clip(key: sound.key, t0: c0, t1: c1)
+      a.leAskedAt[slot] = now()
+    a.dirtyUntil = max(a.dirtyUntil, now() + 0.2)  # polled again soon
+
+proc bookmarkEdited(a: App): bool =
+  ## Edit Bookmark is open on a bookmark of the file playing.
+  a.overlay == ovRename and a.player.loaded and a.renPath == a.player.path
+
+proc pollSnapEdits(a: App) =
+  ## Edit Loop and Edit Bookmark: Edit Loop closed once there's no loop; the
+  ## sound around the marks asked for as they move, and a zero crossing
+  ## waiting on it found once it's in; the video's keyframes listed for Snap
+  ## to > I-frames and Edit Loop's I-Frame column.
+  if a.loopEditOpen and (not a.loopReady or not a.player.loaded): a.closeLoopEdit()
+  let loopOn = a.loopEditOpen
+  let bmOn = a.bookmarkEdited
+  if not loopOn and not bmOn: return
+  for slot in 0 ..< loopclips.Slots:
+    var clip: loopclips.Clip
+    if loopclips.poll(slot, clip):
+      a.leClips[slot] = clip
+      a.leAsked[slot].key = ""
+      a.dirtyUntil = max(a.dirtyUntil, now() + 0.1)
+  # The keyframes, listed once wanted, again for another video; kept while
+  # none plays (snapMark uses them for theirs only), so a moment without one
+  # doesn't read a large file through again.
+  var keys, frames: seq[float]
+  var keysErr: string
+  if loopclips.pollKeyframes(keys, frames, keysErr):
+    (a.leKeys, a.leFrames, a.leKeysErr, a.leKeysDone) = (keys, frames, keysErr, true)
+    a.dirtyUntil = max(a.dirtyUntil, now() + 0.1)
+  if loopOn or bmOn and a.cfg.bmSnapKeyframes:
+    let vid = a.leVideo
+    if vid.len > 0 and vid != a.leKeysKey:
+      a.leKeys.setLen 0
+      a.leFrames.setLen 0
+      (a.leKeysKey, a.leKeysErr, a.leKeysDone) = (vid, "", false)
+      let cut = vid.rfind('|')
+      loopclips.requestKeyframes(vid[0 ..< cut], parseInt(vid[cut + 1 .. ^1]))
+  let sound = a.leSound
+  let dur = a.player.duration
+  if loopOn:
+    let (la, lb) = a.shownLoop
+    for slot in 0 .. 1:
+      if sound.key.len == 0:
+        a.leCross[slot] = 0
+        continue
+      let t = if slot == 0: la else: lb
+      if not a.wantClip(slot, t, sound): continue
+      if a.leCross[slot] == 2:
+        # Snapped quietly, when there's one where the other mark leaves room.
+        a.leCross[slot] = 0
+        let c = a.leClips[slot]
+        let x = if c.error.len > 0: NaN else: loopclips.crossingNear(c, t)
+        if not math.isNaN(x) and x != t:
+          if slot == 0 and x <= lb - LoopMin: a.setLoop(x, lb)
+          elif slot == 1 and x >= la + LoopMin: a.setLoop(la, x)
+      elif a.leCross[slot] != 0:
+        let forward = a.leCross[slot] > 0
+        a.leCross[slot] = 0
+        let c = a.leClips[slot]
+        let name = if slot == 0: "Loop A" else: "Loop B"
+        let x = if c.error.len > 0: NaN else: loopclips.crossing(c, t, forward)
+        if c.error.len > 0: a.osd(name & ": no sound decoded")
+        elif math.isNaN(x):
+          a.osd(&"{name}: no zero crossing within {loopclips.CrossReach:g} s")
+        elif slot == 0 and x > lb - LoopMin: a.osd("Loop A can't pass Loop B")
+        elif slot == 1 and x < la + LoopMin: a.osd("Loop B can't pass Loop A")
+        else:
+          if slot == 0: a.setLoop(x, lb) else: a.setLoop(la, x)
+          a.osd(name & ": " & fmtTime(x, true, dur))
+  # The bookmark's sound only with Snap to > Zero Crossings on.
+  if bmOn:
+    if sound.key.len == 0: a.leCross[2] = 0
+    elif a.cfg.bmSnapZero or a.leCross[2] != 0:
+      let t = if a.markDrag == ldBookmark: a.bmDragT else: a.renTime
+      if a.wantClip(2, t, sound) and a.leCross[2] == 2:
+        a.leCross[2] = 0
+        let c = a.leClips[2]
+        let x = if c.error.len > 0: NaN else: loopclips.crossingNear(c, t)
+        if not math.isNaN(x) and x != t: a.renMoveExact(x)
 
 proc latestCommandLine(a: App): CommandLine =
   ## The command line created last (edits keep their place), else a new one.
@@ -9739,6 +10344,7 @@ proc closeDialogs(a: App) =
   of ovJumpTo: a.closeJumpTo()
   of ovCommands: a.closeCommands()
   of ovSync: a.closeSyncProps()
+  of ovPlugins: a.closePlugins()
   of ovTags: a.closeTagProps()
   of ovYtdlp:
     a.ytUi.focusId = ""
@@ -10597,11 +11203,6 @@ proc showOverlay(a: App, o: Overlay) =
 
 # --- menu tree --------------------------------------------------------------
 
-proc bindAct[T](f: proc (x: T), x: T): proc () =
-  ## Binds a value to an action. Closures made directly in a loop would share
-  ## the loop's variables; building them here gives each item its own copy.
-  result = proc () = f(x)
-
 # --- library ------------------------------------------------------------------
 
 proc setLibraryShown(a: App, shown: bool) =
@@ -10715,13 +11316,24 @@ proc startFold(a: App, f: var FoldAnim, key: string, opening: bool) =
   f = FoldAnim(key: key, opening: opening, start: now())
   a.dirtyUntil = max(a.dirtyUntil, now() + FoldTime + 0.05)
 
+proc libFolds(a: App): var seq[string] =
+  ## The groups collapsed: the saved ones, or while the search filters, its
+  ## own, every group open when it changes (a saved fold would hide what
+  ## was found), none saved.
+  if a.libSearchFor != a.cfg.librarySearch:
+    a.libSearchFor = a.cfg.librarySearch
+    a.libSearchOn = parseQuery(a.libSearchFor).filters
+    a.libSearchFolds.setLen 0
+  if a.libSearchOn: return a.libSearchFolds
+  return a.cfg.libraryCollapsed
+
 proc buildLibraryView(a: App) =
   ## The rows to draw: the files, under a header per folder when grouped, a
   ## collapsed folder showing its header alone. The selection keeps the files
   ## still shown.
   let ix = a.library
   if a.libGroups.len > 0:
-    let collapsed = a.cfg.libraryCollapsed.toHashSet
+    let collapsed = a.libFolds.toHashSet
     a.libView = newSeqOfCap[int32](a.libRows.len + a.libGroups.len)
     var k = 0
     for g, grp in a.libGroups:
@@ -10737,35 +11349,37 @@ proc buildLibraryView(a: App) =
       if id >= 0 and ix.files[id].path in a.libSel: keep.incl ix.files[id].path
     a.libSel = keep
 
-proc libGroupCollapsed(a: App, label: string): bool = label in a.cfg.libraryCollapsed
+proc libGroupCollapsed(a: App, label: string): bool = label in a.libFolds
 
 proc libToggleGroup(a: App, label: string, deep = false) =
   ## Collapses a folder's group, or expands it again; deep, its subfolders'
   ## groups too (those listed collapsing, all expanding).
-  let i = a.cfg.libraryCollapsed.find(label)
-  if i >= 0: a.cfg.libraryCollapsed.delete(i)
-  else: a.cfg.libraryCollapsed.add label
+  template folds: untyped = a.libFolds
+  let i = folds.find(label)
+  if i >= 0: folds.delete(i)
+  else: folds.add label
   if deep:
     let sub = label & " / "
-    if i >= 0: a.cfg.libraryCollapsed.keepItIf(not it.startsWith(sub))
+    if i >= 0: folds.keepItIf(not it.startsWith(sub))
     else:
       for g in a.libGroups:
-        if g.label.startsWith(sub) and g.label notin a.cfg.libraryCollapsed:
-          a.cfg.libraryCollapsed.add g.label
+        if g.label.startsWith(sub) and g.label notin folds:
+          folds.add g.label
   a.startFold(a.libFoldFiles, label, i >= 0)
   a.buildLibraryView()
-  a.cfg.save()
+  if not a.libSearchOn: a.cfg.save()
 
 proc libCollapseAll(a: App, collapse: bool) =
   ## Collapses every group listed, or expands every group (listed or not).
+  template folds: untyped = a.libFolds
   if collapse:
-    let had = a.cfg.libraryCollapsed.toHashSet
+    let had = folds.toHashSet
     for g in a.libGroups:
-      if g.label notin had: a.cfg.libraryCollapsed.add g.label
-  else: a.cfg.libraryCollapsed.setLen 0
+      if g.label notin had: folds.add g.label
+  else: folds.setLen 0
   a.libFoldFiles.key = ""
   a.buildLibraryView()
-  a.cfg.save()
+  if not a.libSearchOn: a.cfg.save()
 
 proc libSelectShown(a: App) =
   ## Selects every file shown (not those of collapsed folders).
@@ -10956,21 +11570,56 @@ proc refreshLibraryRows(a: App, force = false) =
   if a.cfg.libraryGroupFolders and a.libRows.len > 0: a.libGroups = ix.groupRows(a.libRows)
   a.buildLibraryView()
 
+proc libRenameFolds(a: App, tags: Table[string, string]) =
+  ## Listed folders named anew (with a parent, or without one again): their
+  ## folder groups saved collapsed stay so under the new names. A name
+  ## several had ("Music / Album") goes to those holding that folder.
+  let ix = a.library
+  var renamed: seq[tuple[root, old, new: string]]
+  for r in toSeq(tags.keys) & toSeq(ix.rootTags.keys):
+    let (old, new) = (ix.rootName(r), tags.getOrDefault(r, r.lastPathPart))
+    if old != new and renamed.allIt(it.root != r): renamed.add (r, old, new)
+  if renamed.len == 0 or a.cfg.libraryCollapsed.len == 0: return
+  var dirs = initHashSet[string]()  # the renamed folders' folders holding files
+  for f in ix.files:
+    for x in renamed:
+      if f.path.under(x.root):
+        var d = f.path.parentDir
+        while d.len > x.root.len and not dirs.containsOrIncl(d): d = d.parentDir
+  var added: seq[string]
+  for label in a.cfg.libraryCollapsed:
+    let parts = label.split(" / ")
+    for x in renamed:
+      if parts[0] != x.old: continue
+      if parts.len > 1 and x.root / parts[1 .. ^1].join($DirSep) notin dirs: continue
+      let moved = (@[x.new] & parts[1 .. ^1]).join(" / ")
+      if moved notin a.cfg.libraryCollapsed and moved notin added: added.add moved
+  if added.len > 0:
+    a.cfg.libraryCollapsed.add added
+    a.cfg.save()
+
 proc refreshLibraryTrees(a: App) =
   ## Makes the libraries' folder trees again when the libraries or the
   ## index changed: at once for files gone, now and then while files pour in.
   let ix = a.library
   let settled = $ix.dropGen & "\n" & a.cfg.libraries.mapIt(it.name & "|" & $it.kind & "|" &
-    it.paths.join("|") & "|" & it.exts.join(",")).join("\n")
+    it.paths.join("|") & "|" & it.exts.join(",") & "|" & $it.nameParents).join("\n")
   let moving = $ix.gen
   let t = now()
   let wait = if a.player.loaded and not a.player.stopped: 1.5 else: 0.4
   if settled == a.libTreesKey and (moving == a.libTreesMoving or t - a.libTreesAt < wait): return
   a.libTreesKey = settled
-  a.libTreesMoving = moving
   a.libTreesAt = t
   a.libTrees.clear()
-  for l in a.cfg.libraries: a.libTrees[l.name] = ix.folderTree(l)
+  var tags = initTable[string, string]()
+  for l in a.cfg.libraries:
+    let tree = ix.folderTree(l)
+    a.libTrees[l.name] = tree
+    for top in tree.parents.keys:
+      if top notin tags: tags[top] = tree.tagName(top)
+  a.libRenameFolds(tags)
+  ix.setRootTags(tags)
+  a.libTreesMoving = $ix.gen  # setRootTags may bump it: the trees are as they are now
 
 proc libNodeKey(lib, folder: string): string = lib & "\n" & folder
 
@@ -11034,16 +11683,20 @@ proc libSetExpanded(a: App, lib, folder: string, open: bool, deep = false) =
       a.libCatReveal = true
   a.cfg.save()
 
-proc libCrumbs(label, dir: string): seq[tuple[name, folder: string]] =
+proc libCrumbs(label, dir: string): seq[tuple[name, parent, folder: string]] =
   ## A folder header's breadcrumbs: its label's parts ("Music / Album"),
-  ## each with the folder it names, dir's last.
+  ## each with the folder it names, dir's last; a listed folder named with
+  ## its parent ("UnrealGold/Music"), its name and that parent's apart.
   let parts = label.split(" / ")
   var folders = newSeq[string](parts.len)
   var d = dir
   for k in countdown(parts.high, 0):
     folders[k] = d
     d = d.parentDir
-  for k, p in parts: result.add (p, folders[k])
+  for k, p in parts:
+    let slash = p.rfind('/')
+    if slash < 0: result.add (p, "", folders[k])
+    else: result.add (p[slash + 1 .. ^1], p[0 ..< slash], folders[k])
 
 proc libCrumbCurrent(a: App, folder: string): bool =
   ## Whether a breadcrumb names the folder picked in the libraries' column
@@ -11209,13 +11862,52 @@ proc setLibraryHidden(a: App, name: string, hidden: bool) =
 
 proc libGroupItems(a: App, m: MenuNode) =
   ## Collapse All Groups and Expand All Groups, for the folders listed.
-  let collapsed = a.cfg.libraryCollapsed.toHashSet
+  let collapsed = a.libFolds.toHashSet
   m.item("Collapse All Groups", enabled = a.libGroups.anyIt(it.label notin collapsed),
     action = proc () = a.libCollapseAll(true))
   m.item("Expand All Groups", enabled = a.libGroups.anyIt(it.label in collapsed),
     action = proc () = a.libCollapseAll(false))
 
 proc libReplayGainSub(a: App, m: MenuNode, sel: seq[string])  # below
+
+proc libSetNameParent(a: App, li: int, top: string, up: int) =
+  ## A listed folder named after the parent up folders above it (0:
+  ## automatic): the column, the folder groups and the search's in: tag
+  ## naming it say so at once.
+  if up > 0: a.cfg.libraries[li].nameParents[top] = up
+  else: a.cfg.libraries[li].nameParents.del top
+  # Only the library's listed folders keep one.
+  let paths = a.cfg.libraries[li].paths.mapIt(it.normPath)
+  for p in toSeq(a.cfg.libraries[li].nameParents.keys):
+    if p notin paths: a.cfg.libraries[li].nameParents.del p
+  a.cfg.save()
+  a.refreshLibraryTrees()
+  let lib = a.cfg.libraries[li].name
+  if a.cfg.libraryShown == lib and a.cfg.libraryFolder.len > 0 and a.cfg.libraryFolder.under(top):
+    a.libPick(lib, a.cfg.libraryFolder)
+  a.refreshLibraryRows(force = true)
+
+proc libNameAfterItems(a: App, m: MenuNode, li: int, top: string) =
+  ## Name After's choices: automatic (a parent only when another listed
+  ## folder has the name), or any parent up to the top of the drive.
+  let chosen = a.cfg.libraries[li].nameParents.getOrDefault(top)
+  let pick = proc (up: int): proc () =
+    result = proc () = a.libSetNameParent(li, top, up)
+  var auto = a.libTrees.getOrDefault(a.cfg.libraries[li].name).parents.getOrDefault(top)
+  if chosen > 0:
+    # What automatic would name it: the tree as if none were picked.
+    var l = a.cfg.libraries[li]
+    l.nameParents.del top
+    auto = a.library.folderTree(l).parents.getOrDefault(top)
+  m.radio("Automatic" & (if auto.len > 0: " (" & auto & ")" else: ""), checked = chosen == 0,
+    action = pick(0))
+  m.sep()
+  var up = 1
+  while true:
+    let n = ancestorName(top, up)
+    if n.len == 0: break
+    m.radio(n, checked = chosen == up, action = pick(up))
+    inc up
 
 proc libraryMenu(a: App): MenuNode =
   ## The Library panel's right-click menus: a library's, the blank space
@@ -11236,6 +11928,13 @@ proc libraryMenu(a: App): MenuNode =
       a.library.rescan())
   of lcFolder:
     let (lib, folder) = (a.libCtxName, a.libCtxFolder)
+    let tree = a.libTrees.getOrDefault(lib)
+    let li = a.libraryIndexOf(lib)
+    if li >= 0 and tree.tops.len > 1 and folder in tree.tops:
+      # A listed folder (shown by name): the parent whose name goes beside it.
+      a.libNameAfterItems(m.sub("Name After"), li, folder)
+      m.markContextual()
+      m.sep()
     m.item("Play", enabled = not a.editLocked, action = proc () = a.libPlay(a.libFolderPaths(lib, folder)))
     m.item("Add to Playlist", enabled = not a.editLocked, action = proc () =
       a.libAddToPlaylist(a.libFolderPaths(lib, folder)))
@@ -11637,6 +12336,7 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
                         ("While Playing Video", otWhilePlayingVideo)]:
     ontop.radio(label, "", cfg.onTop == mode,
       action = bindAct(proc (m: OnTopMode) = a.cfg.onTop = m, mode))
+  view.item("Plugins...", action = proc () = a.showPlugins())
   view.item("Options...", k(kaOptions), action = proc () = a.showOverlay(ovOptions))
   let options = view.children[^1]
 
@@ -11799,6 +12499,12 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
   # Run: the Commands window and the command lines it saved.
   let run = root.sub("Run")
   run.item("Commands...", action = proc () = a.showCommands())
+  # The plugins turned on: a submenu each.
+  let plugged = a.pluginsOn.filterIt(it.runMenu != nil)
+  if plugged.len > 0: run.sep()
+  for pg in plugged:
+    for info in Plugins:
+      if info.id == pg.id: pg.runMenu(run.sub(info.name))
   if a.commands.len == 0:
     run.sep()
     run.item("No command lines", enabled = false)
@@ -11923,6 +12629,12 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
         a.cfg.sphereDragMovesWindow = not a.cfg.sphereDragMovesWindow
         a.cfg.save())
     ctx.sep()
+  # The plugins' items about what's open.
+  for pg in a.pluginsOn:
+    if pg.videoMenu == nil: continue
+    let had = ctx.children.len
+    pg.videoMenu(ctx)
+    if ctx.children.len > had: ctx.sep()
   # All of the above is about what's open: set apart in purple.
   ctx.markContextual()
   ctx.children.add file
@@ -12025,6 +12737,13 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
     let i = a.ctxBookmark
     let on = i >= 0 and i < a.fileBookmarks.len
     let (t, bt) = (a.ctxSeekT, if on: a.fileBookmarks[i].time else: 0.0)
+    # Right-clicked within the loop shown, or on one of its marks.
+    let inLoop = proc (x: float): bool = x >= a.loopA - 0.001 and x <= a.loopB + 0.001
+    if loaded and a.loopReady and (a.cfg.seekMarks or a.abLoop) and
+       (inLoop(t) or a.ctxOnMarker and inLoop(a.ctxMarkerT)):
+      sb.item("Edit Loop...", action = proc () = a.showLoopEdit())
+      sb.markContextual()
+      sb.sep()
     if a.playingEntry.youtubeId.len > 0:
       # Not at Options > Online's Lowest Quality, which downloads no thumbnails.
       sb.check("Preview YouTube Videos", checked = a.cfg.ytSeekPreview,
@@ -12202,6 +12921,16 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
         if opened: a.currentRg elif read: a.mediaInfo[sel].rg else: ReplayGain(), read)
     a.restoreSideItem(pl)
     if hasSel: a.forgetTimeItem(pl, a.plSelection.mapIt(a.playlist[it]))
+    # The plugins' items about the entries selected: contextual too.
+    if hasSel:
+      let picked = a.plSelection.mapIt(a.playlist[it])
+      for pg in a.pluginsOn:
+        if pg.playlistMenu == nil: continue
+        let had = pl.children.len
+        pg.playlistMenu(pl, picked)
+        if pl.children.len > had:
+          pl.markContextual()
+          pl.sep()
     # Read only when picked: the menu is rebuilt every frame.
     pl.item("Add Clipboard to Playlist", k(kaAddClipboardPlaylist), enabled = edit,
       action = proc () = a.addFromClipboard())
@@ -13685,7 +14414,7 @@ proc handleKeys(a: App) =
     # A text field being edited takes Escape itself.
     if a.overlay == ovOptions: a.closeOptions(false)
     elif a.overlay == ovRename: a.closeRename()
-    elif a.overlay in {ovCommands, ovSync, ovYtdlp, ovEmbed, ovConfirm, ovUpdate, ovTags, ovJumpTo}: discard  # their windows handle Escape
+    elif a.overlay in {ovCommands, ovSync, ovPlugins, ovYtdlp, ovEmbed, ovConfirm, ovUpdate, ovTags, ovJumpTo}: discard  # their windows handle Escape
     elif a.overlay != ovNone: a.overlay = ovNone
     elif a.menus.isOpen: a.menus.close()
     elif a.tkOpen: a.setTrackerPanel(false)
@@ -15008,8 +15737,8 @@ proc seekBar(a: App, r: Rect) =
   # too, and Windy keeps reporting the last pointer position from inside it.
   let mouseIn = ui.fakeMouse.x >= 0 or a.window.mouseInside
   let barR = if waveOn: rect(r.x, r.y + SeekGripH, r.w, r.h - SeekGripH) else: r
-  let hov = (ui.hover(barR) and mouseIn and ui.activeId != "seekresize" or active) and
-    dur > 0 and p.loaded
+  let hov = (ui.hover(barR) and mouseIn and ui.activeId != "seekresize" or active or
+    a.markDrag != ldNone) and dur > 0 and p.loaded
   let th = if hov: 6'f32 else: 4'f32
   let endX = if span > 0: round(x0 + w * (dur / span)) else: x0 + w
   let landing = p.landingOn
@@ -15071,20 +15800,116 @@ proc seekBar(a: App, r: Rect) =
 
   # Marks span the waveform's height; without it, a little over the bar's.
   let markH = if showWave: half + 1 else: 0'f32
-  # Show Marks off hides all but an active loop's.
+  # Show Marks off hides all but an active loop's, one Edit Loop edits and
+  # the bookmark Edit Bookmark edits.
   let marks = a.cfg.seekMarks
-  let loopOn = a.abLoop and a.loopReady
-  # A-B loop: the looped span when active, and each mark set.
+  let editing = a.loopEditOpen and a.loopReady and dur > 0 and p.loaded
+  # Edit Bookmark's bookmark, of those in fileBookmarks; -1 none.
+  var bmIdx = -1
+  if a.bookmarkEdited and dur > 0:
+    for i, b in a.fileBookmarks:
+      if b.time == a.renTime: bmIdx = i
+  if not editing and a.markDrag in {ldA, ldB, ldBoth} or bmIdx < 0 and a.markDrag == ldBookmark:
+    a.markDrag = ldNone
+  let loopOn = a.abLoop and a.loopReady or editing
+  let lineY = cy + max(th / 2, markH) + 2  # the looped span's line
+  let reachPx = max(a.cfg.snapDistance, 5)  # how near a mark a press takes it
+  a.markHover = ldNone
+  # Edit Bookmark open: its bookmark drags from where pressed. The window
+  # holds the rest of the player (its overlay), so this looks at the pointer
+  # itself.
+  if bmIdx >= 0 and a.markDrag == ldNone and not active and mouseIn and
+     ui.mouse.inside(barR) and abs(ui.mouse.x - (x0 + w * (a.renTime / span))) <= reachPx:
+    a.markHover = ldBookmark
+    if ui.pressed():
+      a.markDrag = ldBookmark
+      a.bmDragFrom = (ui.mouse.x, a.renTime)
+      (a.bmDragT, a.bmDragExact) = (a.renTime, true)
+      a.dragZero[2] = false
+      ui.consumeClick()
+  # Edit Loop open: the loop's marks, and the line between them (both
+  # marks), drag from where pressed.
+  if editing and a.markDrag == ldNone and a.markHover == ldNone and not active and
+     ui.activeId != "seekresize" and ui.hover(barR) and mouseIn:
+    let (la, lb) = a.shownLoop
+    let (ax, bx) = (x0 + w * (la / span), x0 + w * (lb / span))
+    let (da, db) = (abs(ui.mouse.x - ax), abs(ui.mouse.x - bx))
+    if min(da, db) <= reachPx:
+      a.markHover = if db < da or db == da and ui.mouse.x > bx: ldB else: ldA
+    elif ui.mouse.x > ax and ui.mouse.x < bx and abs(ui.mouse.y - (lineY + 1)) <= 5:
+      a.markHover = ldBoth
+    if a.markHover != ldNone and ui.pressed():
+      a.markDrag = a.markHover
+      a.loopDragFrom = (ui.mouse.x, la, lb)
+      (a.loopDragA, a.loopDragB) = (la, lb)
+      (a.dragZero[0], a.dragZero[1]) = (false, false)
+      ui.consumeClick()
+  # Dragged: snapped as its Snap to says (snapMark), shown as dragged, set on
+  # release; a zero crossing not found while dragged is gone to once its
+  # sound is in (pollSnapEdits).
+  if a.markDrag != ldNone:
+    let pxPerSec = float(w) / span
+    if a.markDrag == ldBookmark:
+      if ui.down():
+        let dt = float(ui.mouse.x - a.bmDragFrom.x) / pxPerSec
+        let sn = a.snapMark(a.bmDragFrom.t + dt, 2, a.snapKinds(bookmark = true), pxPerSec)
+        a.bmDragT = clamp(sn.t, 0, dur)
+        a.bmDragExact = sn.hit or sn.zero
+        a.renTimeText = fmtTime(a.bmDragT, true, dur)
+      else:
+        a.markDrag = ldNone
+        let zero = a.dragZero[2]
+        a.dragZero[2] = false
+        if a.bmDragExact: a.renMoveExact(a.bmDragT) else: a.renMoveTo(a.bmDragT)
+        if zero: a.leCross[2] = 2
+        bmIdx = -1
+        for i, b in a.fileBookmarks:
+          if b.time == a.renTime: bmIdx = i
+    else:
+      let (fx, a0, b0) = a.loopDragFrom
+      if ui.down():
+        let kinds = a.snapKinds(bookmark = false)
+        let dt = float(ui.mouse.x - fx) / pxPerSec
+        case a.markDrag
+        of ldA:
+          a.loopDragA = clamp(a.snapMark(a0 + dt, 0, kinds, pxPerSec).t, 0, b0 - LoopMin)
+        of ldB:
+          a.loopDragB = clamp(a.snapMark(b0 + dt, 1, kinds, pxPerSec).t, a0 + LoopMin, dur)
+        else:
+          # Moved together, the length kept, unless each goes to its own
+          # zero crossing.
+          var d = clamp(dt, -a0, dur - b0)
+          let (sa, sb) = (a.snapMark(a0 + d, 0, kinds, pxPerSec), a.snapMark(b0 + d, 1, kinds, pxPerSec))
+          if sa.hit or sb.hit:
+            d = clamp(if sa.hit: sa.t - a0 else: sb.t - b0, -a0, dur - b0)
+            (a.dragZero[0], a.dragZero[1]) = (false, false)
+            (a.loopDragA, a.loopDragB) = (a0 + d, b0 + d)
+          else:
+            (a.loopDragA, a.loopDragB) = (max(sa.t, 0.0), min(sb.t, dur))
+            if a.loopDragB - a.loopDragA < LoopMin: (a.loopDragA, a.loopDragB) = (a0 + d, b0 + d)
+      else:
+        let (na, nb) = (a.loopDragA, a.loopDragB)
+        a.markDrag = ldNone
+        a.setLoop(na, nb)
+        for slot in 0 .. 1:
+          if a.dragZero[slot]: a.leCross[slot] = 2
+          a.dragZero[slot] = false
+  let (la, lb) = a.shownLoop
+  let bmT = if a.markDrag == ldBookmark: a.bmDragT else: a.renTime
+  let lit = if a.markDrag != ldNone: a.markDrag else: a.markHover
+  # A-B loop: the looped span when active, and each mark set; what's dragged,
+  # or would be, lit.
   if dur > 0 and p.loaded:
     if loopOn:
-      let (lx, rx) = (x0 + w * (a.loopA / span), x0 + w * (a.loopB / span))
-      ui.rect(rect(lx, cy + max(th / 2, markH) + 2, rx - lx, 2), colLoop)
+      let (lx, rx) = (x0 + w * (la / span), x0 + w * (lb / span))
+      ui.rect(rect(lx, lineY, rx - lx, 2), if lit == ldBoth: colWhite else: colLoop)
     if marks or loopOn:
-      for (has, lt) in [(a.hasLoopA, a.loopA), (a.hasLoopB, a.loopB)]:
+      for (has, lt, which) in [(a.hasLoopA, la, ldA), (a.hasLoopB, lb, ldB)]:
         if has:
           let lx = round(x0 + w * (lt / span))
           let lh = max(9'f32, markH)
-          ui.rect(rect(lx - 1, cy - lh, 2, lh * 2), colLoop)
+          if lit == which: ui.rect(rect(lx - 1.5, cy - lh - 1, 3, lh * 2 + 2), colWhite)
+          else: ui.rect(rect(lx - 1, cy - lh, 2, lh * 2), colLoop)
 
   # Markers: chapters, bookmarks and loop marks, all snapped to. Loop marks
   # are drawn above, and name the hover label only while snapped to. The
@@ -15094,9 +15919,11 @@ proc seekBar(a: App, r: Rect) =
   for i, c in p.chapters:
     markers.add (c.time, (if c.title.len > 0: c.title else: &"Chapter {i + 1}"), colMarker, false, true, marks)
   for i, b in a.fileBookmarks:
-    markers.add (b.time, b.label(i), colBookmark, false, a.cfg.bookmarksAsChapters, marks)
-  if a.hasLoopA: markers.add (a.loopA, "Loop A", colLoop, true, false, marks or loopOn)
-  if a.hasLoopB: markers.add (a.loopB, "Loop B", colLoop, true, false, marks or loopOn)
+    if i == bmIdx:  # where it's dragged, shown while edited
+      markers.add (bmT, b.label(i), colBookmark, false, a.cfg.bookmarksAsChapters, true)
+    else: markers.add (b.time, b.label(i), colBookmark, false, a.cfg.bookmarksAsChapters, marks)
+  if a.hasLoopA: markers.add (la, "Loop A", colLoop, true, false, marks or loopOn)
+  if a.hasLoopB: markers.add (lb, "Loop B", colLoop, true, false, marks or loopOn)
   markers.sort(proc (x, y: (float, string, ColorRGBX, bool, bool, bool)): int = cmp(x[0], y[0]))
 
   # While the seek bar's context menu is open, the hover label and thumbnail
@@ -15116,6 +15943,15 @@ proc seekBar(a: App, r: Rect) =
           best = d
           snapped = i
       if snapped >= 0: t = markers[snapped][0]
+  # A mark dragged: the label and thumbnail are its (A's, for the loop's line).
+  var labelX = mx
+  if a.markDrag != ldNone:
+    snapped = -1
+    t = case a.markDrag
+        of ldB: lb
+        of ldBookmark: bmT
+        else: la
+    labelX = x0 + w * (t / span)
 
   for i, m in markers:
     if dur <= 0: break
@@ -15126,6 +15962,9 @@ proc seekBar(a: App, r: Rect) =
     let mh = max(if hl: 8'f32 else: 6'f32, markH + (if hl: 1 else: 0))
     ui.rect(rect(mx - (if hl: 1.5 else: 1), cy - mh, (if hl: 3 else: 2), mh * 2),
       if hl: colWhite else: m[2])
+  if lit == ldBookmark and dur > 0:  # Edit Bookmark's, dragged or about to be
+    let mh = max(8'f32, markH + 1)
+    ui.rect(rect(round(x0 + w * (bmT / span)) - 1.5, cy - mh, 3, mh * 2), colWhite)
 
   if dur > 0 and p.loaded:
     if showWave:
@@ -15134,7 +15973,7 @@ proc seekBar(a: App, r: Rect) =
     else:
       ui.icon("knob16", vec2(x0 + w * frac, cy), colWhite)
 
-  if hov and not active and ui.released(MouseRight):
+  if hov and not active and a.markDrag == ldNone and ui.released(MouseRight):
     a.seekBarContext(ui.mouse)
 
   # Dragging / clicking
@@ -15164,7 +16003,11 @@ proc seekBar(a: App, r: Rect) =
   a.showPreview = false
   if hov or pinned:
     var label = fmtTime(t, a.cfg.showMillis, a.player.duration)
-    if snapped >= 0: label.add "  " & markers[snapped][1]
+    if a.markDrag == ldBoth:
+      label.add " – " & fmtTime(lb, a.cfg.showMillis, a.player.duration) & "  Loop"
+    elif a.markDrag == ldBookmark and bmIdx >= 0: label.add "  " & a.fileBookmarks[bmIdx].label(bmIdx)
+    elif a.markDrag in {ldA, ldB}: label.add (if a.markDrag == ldA: "  Loop A" else: "  Loop B")
+    elif snapped >= 0: label.add "  " & markers[snapped][1]
     else:
       # Not snapping: a bookmark under the pointer still names itself, by the
       # reach the context menu picks markers with. The chapter the time is in
@@ -15207,7 +16050,7 @@ proc seekBar(a: App, r: Rect) =
         a.preview.showImage(sheet, crop)
         a.preview.target.ensureSize(int(pw * ui.scale), int(imgH * ui.scale))
     let boxH = ts.y + 8 + (if imgH > 0: imgH + 4 else: 0)
-    var bx = clamp(mx - boxW / 2, 4, ui.size.x - boxW - 4)
+    var bx = clamp(labelX - boxW / 2, 4, ui.size.x - boxW - 4)
     let by = r.y - boxH - 6
     if pinned:
       # Keep clear of the menu: beside it when they would overlap.
@@ -15588,6 +16431,9 @@ proc modifierHints(a: App): seq[seq[KeyHint]] =
   elif mods == {kmShift}:
     mouse = @[("Drag", if a.cfg.snapWithShift: "Seek Snapping To Markers" else: "Seek Without Snapping"),
               ("RMB", "Menu Bar's Menus")]
+    # Edit Loop's marks or Edit Bookmark's bookmark, dragged on the seek bar.
+    if a.loopEditOpen or a.bookmarkEdited:
+      mouse.add ("Drag", if a.cfg.snapWithShift: "Move Mark Snapping" else: "Move Mark Without Snapping")
     if a.cfg.showRunLog and a.runLog.len > 0: mouse.add ("LMB", "Extend Log Selection")
     if plShown: mouse.add ("LMB", "Select Playlist Range")
     if a.cfg.showLibrary and a.libRows.len > 0: mouse.add ("LMB", "Select Library Range")
@@ -16308,6 +17154,7 @@ proc playlistGroupRow(a: App, row: Rect, g: int, hov: bool) =
       a.rowDragPaths = a.plSelection.mapIt(a.playlist[it])
       a.rowDragOver = (0, 0.0)
   if a.window.buttonPressed[DoubleClick]:
+    ui.activeId = ""  # no drag, as for a row's double-click (playlistPanel)
     a.playIndex(grp.first)
 
 proc plainBar(a: App, id: string, gutter: Rect, maxScroll: float32,
@@ -17050,6 +17897,11 @@ proc playlistPanel(a: App, r: Rect) =
         a.rowDragPaths = a.plSelection.mapIt(a.playlist[it])
         a.rowDragOver = (0, 0.0)
     if hov and a.window.buttonPressed[DoubleClick]:
+      # Windows reports a double-click on its second press, the button still
+      # down: the drag that press began ends here. Opening the file can hold
+      # the frame, the pointer's moves and the release then coming together
+      # in the next one, as a drag dropped where the pointer went.
+      ui.activeId = ""
       a.playIndex(i)
   if ui.activeId == "plrow":
     let n = a.playlist.len
@@ -17578,8 +18430,11 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
     ui.scrollConsumed = true
   if a.libCatReveal:  # picked or renamed from the keyboard: into view
     a.libCatReveal = false
-    let ty = max(0, a.libNodeIndex(nodes)).float32 * catRowH
-    a.libCatScroll = clamp(a.libCatScroll, ty + catRowH - cats.h, ty)
+    let at = max(0, a.libNodeIndex(nodes))
+    let ty = at.float32 * catRowH
+    # Below the folders holding it, pinned over the top then.
+    let above = if at < nodes.len: min(nodes[at].depth, int(cats.h / catRowH / 2)) else: 0
+    a.libCatScroll = clamp(a.libCatScroll, ty + catRowH - cats.h, max(0'f32, ty - above.float32 * catRowH))
   a.libCatScroll = clamp(a.libCatScroll, 0, catMax)
   # Its scroll bar, when the rows overflow it, at its right.
   let catBarW = if catMax > 0: LibraryBarW else: 0'f32
@@ -17596,27 +18451,51 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
   # The folders unfolding show as far as it's open.
   let catFold = if cm.at < 0: Rect() else: rect(cats.x, cats.y + (cm.at + 1).float32 * catRowH -
     a.libCatScroll, cats.w, cm.foldBottom(catRowH) - (cm.at + 1).float32 * catRowH)
-  for k, nd in nodes:
+  # The folders open above the rows at its top stay pinned there, one under
+  # the other (a library, then its folders), each pushed up by the row
+  # after its last one; never more than half the column.
+  proc shown(k: int): bool = not (cm.folded(k) and cm.rowY(k, catRowH) >= cm.foldBottom(catRowH))
+  var pins: seq[tuple[k: int, row: Rect, top: float32]]  # top: its slot's, over which it's cut
+  let maxPins = int(cats.h / catRowH / 2)
+  while pins.len < maxPins and a.libCatScroll > 0:
+    let j = pins.len
+    let at = a.libCatScroll + j.float32 * catRowH
+    var r = -1  # the row at the top of what scrolls under the pinned ones
+    for k in 0 .. nodes.high:
+      if shown(k) and cm.rowY(k, catRowH) + catRowH > at:
+        r = k
+        break
+    if r < 0 or nodes[r].depth <= j: break
+    var p = r  # its folder (or library) j deep
+    while p >= 0 and nodes[p].depth != j: dec p
+    if p < 0: break
+    var e = p
+    while e + 1 < nodes.len and nodes[e + 1].depth > j: inc e
+    let slot = cats.y + j.float32 * catRowH
+    var y = slot
+    if e + 1 < nodes.len: y = min(y, cats.y + cm.rowY(e + 1, catRowH) - a.libCatScroll - catRowH)
+    pins.add (p, rect(cats.x, y, cats.w - catBarW, catRowH), slot)
+    if y < slot: break  # pushed up: nothing pinned under it
+  let pinBottom = if pins.len == 0: cats.y else: max(cats.y, pins.mapIt(it.row.y + catRowH).max)
+  proc drawNode(k: int, row: Rect, pinned: bool, top: float32) =
+    ## A row of the column; top: the mouse above it is over pinned rows.
+    let nd = nodes[k]
     let name = nd.lib
     let isLib = name.len > 0 and nd.folder.len == 0
-    let ry = cm.rowY(k, catRowH)
-    let row = rect(cats.x, cats.y + ry - a.libCatScroll, cats.w - catBarW, catRowH)
-    if cm.folded(k) and ry >= cm.foldBottom(catRowH): continue
-    # Out of view, but not the one being renamed: its field keeps the keyboard.
-    if (row.y + catRowH < cats.y or row.y > cats.y + cats.h) and
-        not (isLib and name == a.libRename): continue
     let i = a.libraryIndexOf(name)
     let x0 = row.x + 2 + nd.depth.float32 * LibraryTreeIndent
     if isLib and name == a.libRename:
-      # F2: its name typed over; Enter or a click elsewhere keeps it, Escape doesn't.
+      # F2: its name typed over; Enter or a click elsewhere keeps it, Escape
+      # doesn't. Pinned, the field is on its pinned row.
+      if not pinned and pins.anyIt(it.k == k): return
       let ev = ui.textField("lib-rename", rect(x0 + 18, row.y + 1, row.x + row.w - x0 - 21, row.h - 2),
         a.libRenameText)
       if eeCommitted in ev: a.endLibRename()
-      continue
-    let clipped = cm.folded(k)
+      return
+    let clipped = not pinned and cm.folded(k)
     if clipped: ui.sk.pushClipRect(catFold)
     let hov = ui.hover(row) and ui.hover(cats) and not overColEdge and
-      (not clipped or ui.mouse.inside(catFold))
+      (not clipped or ui.mouse.inside(catFold)) and ui.mouse.y >= top
     let hidden = i >= 0 and a.cfg.libraries[i].hidden
     let picked = name == a.cfg.libraryShown and nd.folder == a.cfg.libraryFolder
     if picked: a.libPickedRect = row  # where the context menu key opens its menu
@@ -17632,7 +18511,21 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
     let label = if name.len == 0: "All" elif isLib: name else: nd.folder.lastPathPart
     let fg = if picked: colAccent elif hidden: colTextDim else: colText
     let tx = x0 + 19
-    ui.textIn(ui.ellipsize(label, row.x + row.w - tx - 4), rect(tx, row.y, row.x + row.w - tx - 2, catRowH), fg)
+    # A listed folder sharing its name with another: its parent's name
+    # beside it, dimmer, kept in sight however narrow the column.
+    let parent = if isLib or name.len == 0: ""
+                 else: a.libTrees.getOrDefault(name).parents.getOrDefault(nd.folder)
+    let room = row.x + row.w - tx - 4
+    if parent.len == 0:
+      ui.textIn(ui.ellipsize(label, room), rect(tx, row.y, room + 2, catRowH), fg)
+    else:
+      const Gap = 8'f32
+      let (lw, pw) = (ui.textSize(label).x, ui.textSize(parent).x)
+      let pRoom = if lw + Gap + pw <= room: pw else: min(pw, max(room * 0.45, room - Gap - lw))
+      let lRoom = max(0'f32, room - Gap - pRoom)
+      ui.textIn(ui.ellipsize(label, lRoom), rect(tx, row.y, lRoom + 2, catRowH), fg)
+      let px = tx + min(lw, lRoom) + Gap
+      ui.textIn(ui.ellipsize(parent, pRoom), rect(px, row.y, pRoom + 2, catRowH), colTextDim)
     if hov:
       onCat = true
       if onArrow: ui.tip(arrow, (if nd.open: "Collapse" else: "Expand") &
@@ -17661,6 +18554,24 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
         a.ctxMenu = cmLibrary
         a.menus.openContext(ui.mouse)
     if clipped: ui.sk.popClipRect()
+  for k, nd in nodes:
+    let isLib = nd.lib.len > 0 and nd.folder.len == 0
+    let ry = cm.rowY(k, catRowH)
+    let row = rect(cats.x, cats.y + ry - a.libCatScroll, cats.w - catBarW, catRowH)
+    if not shown(k): continue
+    # Out of view, but not the one being renamed: its field keeps the keyboard.
+    if (row.y + catRowH < cats.y or row.y > cats.y + cats.h) and
+        not (isLib and nd.lib == a.libRename): continue
+    drawNode(k, row, false, pinBottom)
+  # The pinned rows over them, the deeper first (pushed up, it goes under
+  # the one above), a line under the last.
+  for j in countdown(pins.high, 0):
+    let p = pins[j]
+    ui.sk.pushClipRect(rect(cats.x, p.top, cats.w, cats.y + cats.h - p.top))
+    ui.rect(p.row, colPanel)
+    drawNode(p.k, p.row, true, p.top)
+    ui.sk.popClipRect()
+  if pins.len > 0: ui.rect(rect(cats.x, pinBottom - 1, cats.w - catBarW, 1), colBorder)
   if not a.libFoldTree.folding: a.libFoldTree.key = ""
   if catPick >= 0: a.libPick(nodes[catPick].lib, nodes[catPick].folder)
   if catToggle >= 0:
@@ -17847,14 +18758,16 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
     let all = libCrumbs(g.label, g.dir)
     let room = row.x + row.w - cw - 4 - (row.x + 44) - tipW
     var skip = 0
-    var shown: seq[tuple[name, folder: string, w: float32]]
+    const ParentGap = 5'f32
+    var shown: seq[tuple[name, parent, folder: string, w: float32]]
     while true:
       shown.setLen 0
-      if skip > 0: shown.add ("…", all[skip - 1].folder, 0'f32)
-      for k in skip .. all.high: shown.add (all[k].name, all[k].folder, 0'f32)
+      if skip > 0: shown.add ("…", "", all[skip - 1].folder, 0'f32)
+      for k in skip .. all.high: shown.add (all[k].name, all[k].parent, all[k].folder, 0'f32)
       var total = 0'f32
       for k in 0 .. shown.high:
-        shown[k].w = ceil(ui.textSize(shown[k].name, FontSmall).x + 2 * Pad + (if k > 0: tipW else: 0))
+        shown[k].w = ceil(ui.textSize(shown[k].name, FontSmall).x + 2 * Pad + (if k > 0: tipW else: 0) +
+          (if shown[k].parent.len > 0: ParentGap + ui.textSize(shown[k].parent, FontSmall).x else: 0))
         total += shown[k].w + Gap
       if total <= room or skip >= all.high: break
       inc skip
@@ -17882,8 +18795,19 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
       if k > 0: ui.sk.drawImage("crumbtip", vec2(r.x, r.y), bg)  # the notch
       let tx = r.x + Pad + (if k > 0: tipW else: 0)
       let tw = r.x + r.w - tx - Pad + 4
-      ui.textIn(ui.ellipsize(shown[k].name, tw, FontSmall), rect(tx, r.y, tw, r.h),
-        if cur: colWhite elif k == over: colText else: colTextDim, FontSmall)
+      let fg = if cur: colWhite elif k == over: colText else: colTextDim
+      if shown[k].parent.len == 0:
+        ui.textIn(ui.ellipsize(shown[k].name, tw, FontSmall), rect(tx, r.y, tw, r.h), fg, FontSmall)
+      else:
+        # The parent after the name, dimmer; both cut alike when short of room.
+        let nw = ui.textSize(shown[k].name, FontSmall).x
+        let pw = ui.textSize(shown[k].parent, FontSmall).x
+        let fit = min(1'f32, max(0'f32, tw - ParentGap) / (nw + pw))
+        let (nRoom, pRoom) = (nw * fit, pw * fit)
+        ui.textIn(ui.ellipsize(shown[k].name, nRoom + 1, FontSmall), rect(tx, r.y, nRoom + 2, r.h), fg, FontSmall)
+        ui.textIn(ui.ellipsize(shown[k].parent, pRoom + 1, FontSmall),
+          rect(tx + nRoom + ParentGap, r.y, pRoom + 2, r.h),
+          if cur: colText elif k == over: colTextDim else: colTextDisabled, FontSmall)
     # The pointed ends last, over the next crumb's notch.
     for j, (r, k) in spots: ui.sk.drawImage("crumbtip", vec2(r.x + r.w, r.y), fills[j])
     if hovH:
@@ -17969,6 +18893,7 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
         a.rowDragPaths = a.libSelectedPaths
         a.rowDragOver = (0, 0.0)
     if hov and w.buttonPressed[DoubleClick]:
+      ui.activeId = ""  # no drag, as for a playlist row's double-click (playlistPanel)
       a.libPlay(@[f.path])
     if hov and ui.pressed(MouseRight):
       a.libFocused = true
@@ -18604,7 +19529,12 @@ proc dropFiles(a: App, dropped: seq[string]) =
   ## Dropped on the playlist: insert at the row boundary under the pointer and
   ## keep playing. Anywhere else: replace the playlist and play. Files, links
   ## (from a browser) and text holding them (a dragged selection) alike.
-  let paths = dropped.mapIt(pathOrLink(it)).filterIt(it.len > 0)
+  var paths = dropped.mapIt(pathOrLink(it)).filterIt(it.len > 0)
+  # Wherever they land (the video, the playlist, its tabs), the links a
+  # plugin acts on are its (ModArchive Music's modarchive.org links).
+  let had = paths.len
+  paths = a.pluginsTakeLinks(paths)
+  if paths.len == 0 and had > 0: return
   let list = a.plListRect
   # On a tab: the end of that playlist, shown; on +, a new one.
   if list.w > 0 and a.dropAt.inside(a.tabStrip):
@@ -18965,11 +19895,23 @@ proc renMoveTo(a: App, t: float) =
     a.previewBookmark()
   a.renTimeText = fmtTime(a.renTime, true, a.renDuration)
 
+proc renMoveExact(a: App, t: float) =
+  ## The bookmark being edited moves to t itself, not onto the nearest
+  ## frame: a mark or a zero crossing it was snapped to.
+  let dur = a.renDuration
+  let t = if dur > 0: clamp(t, 0, dur) else: max(t, 0)
+  if t != a.renTime and a.moveBookmark(a.renPath, a.renTime, t):
+    a.renTime = t
+    a.previewBookmark()
+  a.renTimeText = fmtTime(a.renTime, true, dur)
+
 proc renderRename(a: App, shot: string) =
   ## Draws the Edit Bookmark window; Enter does what Save does, Escape what
-  ## Cancel does. Leaving the Time field moves the bookmark there, onto the
-  ## nearest frame, so the seek bar shows it right away; the wheel over it
-  ## (Up/Down in it) moves it a frame. With Preview, playback follows it.
+  ## Cancel does (with Snap to's menu open, they're the menu's). Leaving the
+  ## Time field moves the bookmark there, onto the nearest frame, so the seek
+  ## bar shows it right away; the wheel over it (Up/Down in it) moves it a
+  ## frame. With Preview, playback follows it. Meanwhile the bookmark drags
+  ## on the seek bar.
   if a.overlay != ovRename: return
   let w = a.renWin
   let ui = a.renUi
@@ -18979,8 +19921,9 @@ proc renderRename(a: App, shot: string) =
     return
   let size = w.size
   if size.x <= 0 or size.y <= 0: return
-  let enter = w.buttonPressed[KeyEnter] or w.buttonPressed[NumpadEnter]
-  let esc = w.buttonPressed[KeyEscape]
+  let menuUp = a.renMenus.isOpen
+  let enter = not menuUp and (w.buttonPressed[KeyEnter] or w.buttonPressed[NumpadEnter])
+  let esc = not menuUp and w.buttonPressed[KeyEscape]
   if not a.beginDialogDraw(w, a.renSk, size): return  # retried next frame
   ui.beginFrame()
   a.renSk.beginUi(w, size)
@@ -18988,11 +19931,14 @@ proc renderRename(a: App, shot: string) =
   glClearColor(colPanel.r.float32 / 255, colPanel.g.float32 / 255,
     colPanel.b.float32 / 255, 1)
   glClear(GL_COLOR_BUFFER_BIT)
+  a.renMenus.captureInput(ui)
   let W = ui.size.x
   let dur = a.renDuration
   proc commitTime() =
     ## The Time field was left without it seeing so.
     if esc: return  # Cancel puts it back anyway
+    # Left as shown, it stays (to the millisecond, the time may be finer).
+    if a.renTimeText == fmtTime(a.renTime, true, dur): return
     try: a.renMoveTo(parseTime(a.renTimeText))
     except ValueError: a.renTimeText = fmtTime(a.renTime, true, dur)
   # Switching to another window leaves the field too.
@@ -19008,21 +19954,29 @@ proc renderRename(a: App, shot: string) =
   # A frame a step; without video, a tenth of a second.
   let fps = a.frameRate(a.renPath)
   var t = a.renTime
-  if ui.timeField("ren-time", rect(16, 96, W - 32, 28), a.renTimeText, t,
+  if ui.timeField("ren-time", rect(16, 96, W - 32 - 128, 28), a.renTimeText, t,
                   if fps > 0: 1 / fps else: 0.1, hi = (if dur > 0: dur else: Inf), dur = dur) and
-     not esc:
+     not esc and a.markDrag != ldBookmark:
     a.renMoveTo(t)
+  a.snapButton(ui, a.renMenus, "ren-snap", rect(W - 16 - 120, 96, 120, 28),
+    "What the bookmark snaps to as it's dragged on the seek bar")
   if ui.checkbox("ren-preview", vec2(16, 139), "Preview", a.cfg.bookmarkPreview):
     a.cfg.save()
     a.previewBookmark()
   ui.tip(rect(16, 139, 90, 22), "Jump to the bookmark's time as it changes")
   let cancel = ui.textButton("ren-cancel", rect(W - 224, 136, 100, 28), "Cancel")
   let ok = ui.textButton("ren-ok", rect(W - 116, 136, 100, 28), "Save", primary = true)
-  ui.drawTooltip()
+  ui.captured = false
+  a.renMenus.updatePopups(ui, newMenuRoot(), a.buildSnapMenu(bookmark = true))
+  if not a.renMenus.isOpen: ui.drawTooltip()
   a.renSk.endUi()
   ui.endFrame()
   if shot.len > 0: dialogImage(size).writeFile(shot.changeFileExt("") & "-rename.png")
   a.endDialogDraw(w, a.renSk, size)
+  a.renMenus.renderPopups(ui, if shot.len == 0: nil else:
+    proc (level: int, image: Image) =
+      image.writeFile(shot.changeFileExt("") & &"-rensnap{level}.png"),
+    main = a.window)
   if ok or enter:
     a.renameBookmark(a.renPath, a.renTime, a.renText.strip)
     a.closeRename(keep = true)
@@ -19330,6 +20284,150 @@ proc renderEqualizer(a: App, shot: string) =
   if saveChanged: a.rememberEqualizer(saved)
   elif (on, gains) != was: a.changeEqualizer(on, gains)
 
+proc leSimilitude(a: App): tuple[ready: bool, sim: float] =
+  ## The loop's audio similitude as shown, once the sound around both marks
+  ## is in; NaN when it can't be had. Its seam as it's played: loops the loop
+  ## sound plays jump straight, longer ones crossfade (loopFadeLen). Measured
+  ## again at most every 0.1 s while the marks move (high rates and many
+  ## channels take a while).
+  let key = a.leSound.key
+  let (la, lb) = a.shownLoop
+  let (ca, cb) = (a.leClips[0], a.leClips[1])
+  let fade = if lb - la > LoopSoundMax: a.loopFadeLen else: 0.0
+  let reach = loopclips.simReach(fade)
+  let hi = if a.player.duration > 0: a.player.duration else: Inf
+  result.ready = key.len > 0 and
+    loopclips.covers(ca, key, max(0.0, la - reach), min(hi, la + reach)) and
+    loopclips.covers(cb, key, max(0.0, lb - reach), min(hi, lb + reach))
+  if not result.ready:
+    a.leSimKey = ""
+    return (false, NaN)
+  let k = &"{la}|{lb}|{fade}|{key}|{ca.t0}|{ca.t1}|{loopclips.frames(ca)}|{cb.t0}|{cb.t1}|{loopclips.frames(cb)}"
+  if k != a.leSimKey:
+    if a.leSimKey.len > 0 and now() - a.leSimAt < 0.1:
+      a.dirtyUntil = max(a.dirtyUntil, a.leSimAt + 0.11)  # measured then
+      return (true, a.leSim)
+    a.leSim = loopclips.similitude(ca, la, cb, lb, fade)
+    (a.leSimKey, a.leSimAt) = (k, now())
+  result.sim = a.leSim
+
+proc renderLoopEdit(a: App, shot: string) =
+  ## Draws the Edit Loop window: each mark's time, typed in or stepped (a
+  ## frame, or without video a hundredth of a second), with buttons moving it
+  ## to the zero crossing before or after it; the loop's length and its
+  ## audio similitude. Changes apply as they're made. Escape closes it, like
+  ## its close button.
+  let w = a.leWin
+  if w == nil or not w.visible: return
+  let ui = a.leUi
+  # Escape with Snap to's menu open is the menu's.
+  if w.closeRequested or w.buttonPressed[KeyEscape] and not a.leMenus.isOpen:
+    w.closeRequested = false
+    a.closeLoopEdit()
+    return
+  let size = w.size
+  if size.x <= 0 or size.y <= 0: return
+  if not a.beginDialogDraw(w, a.leSk, size): return  # retried next frame
+  ui.beginFrame()
+  a.leSk.beginUi(w, size)
+  glViewport(0, 0, size.x, size.y)
+  glClearColor(colPanel.r.float32 / 255, colPanel.g.float32 / 255,
+    colPanel.b.float32 / 255, 1)
+  glClear(GL_COLOR_BUFFER_BIT)
+  a.leMenus.captureInput(ui)
+  let W = ui.size.x
+  let dur = a.player.duration
+  let hi = if dur > 0: dur else: Inf
+  let ids = ["le-time0", "le-time1"]
+  # Switching to another window (the player's, to drag a mark) leaves a
+  # Time field too, taking what was typed.
+  for slot, id in ids:
+    if ui.focusId == id and not w.focused:
+      ui.focusId = ""
+      let (la, lb) = a.shownLoop
+      # Left as shown, it stays (to the millisecond, the mark may be finer).
+      if a.leText[slot] != fmtTime(if slot == 0: la else: lb, true, dur):
+        try:
+          let t = parseTime(a.leText[slot])
+          if slot == 0: a.setLoop(t, lb) else: a.setLoop(la, t)
+        except ValueError: discard
+  # A field not typed in shows its mark as it is, however it was moved (a
+  # drag, the seek bar's menu, a key).
+  let (la, lb) = a.shownLoop
+  for slot, id in ids:
+    if ui.focusId != id: a.leText[slot] = fmtTime(if slot == 0: la else: lb, true, dur)
+  let key = a.leSound.key
+  let (colTime, colKey, colCross) = (96'f32, 270'f32, 344'f32)
+  let btnW = (W - 16 - colCross - 6) / 2
+  ui.textIn("Time", rect(colTime, 6, 160, 22), colTextDim, FontSmall)
+  ui.textIn("I-Frame", rect(colKey, 6, colCross - colKey - 8, 22), colTextDim, FontSmall)
+  ui.textIn("Zero crossing", rect(colCross, 6, W - 16 - colCross, 22), colTextDim, FontSmall)
+  let fps = a.frameRate(a.player.path)
+  let vid = a.leVideo
+  for slot in 0 .. 1:
+    let y = 30'f32 + slot.float32 * 38
+    let name = if slot == 0: "Loop A" else: "Loop B"
+    ui.textIn(name, rect(16, y, colTime - 24, 28), colText)
+    var t = if slot == 0: la else: lb
+    let (lo, up) = if slot == 0: (0.0, lb - LoopMin) else: (la + LoopMin, hi)
+    if ui.timeField(ids[slot], rect(colTime, y, colKey - colTime - 14, 28), a.leText[slot], t,
+                    if fps > 0: 1 / fps else: 0.01, lo, up, dur) and a.markDrag == ldNone:
+      if slot == 0: a.setLoop(t, lb) else: a.setLoop(la, t)
+    # Whether the picture at the mark is an I-frame (the one mpv shows when
+    # sent there exactly: loopclips.keyframeAt), once the video's frames are
+    # listed; "—" without video on disk.
+    let (keyText, keyTip) =
+      if vid.len == 0: ("—", "No video in a file on this computer")
+      elif vid != a.leKeysKey or not a.leKeysDone: ("…", "Listing the video's frames")
+      elif a.leFrames.len == 0: ("—", "Unknown: " & (if a.leKeysErr.len > 0: a.leKeysErr else: "no frames found"))
+      elif loopclips.keyframeAt(a.leKeys, a.leFrames, if slot == 0: la else: lb):
+        ("Yes", &"The picture a jump to {name} shows is an I-frame (a keyframe)")
+      else: ("No", &"Not an I-frame: Snap to > I-frames drags {name} onto one")
+    let kr = rect(colKey, y, colCross - colKey - 8, 28)
+    ui.textIn(keyText, kr, if keyText in ["Yes", "No"]: colText else: colTextDim)
+    ui.tip(kr, keyTip)
+    # Disabled without sound on disk, and while one is being looked for.
+    let can = key.len > 0 and a.leCross[slot] == 0 and a.markDrag == ldNone
+    let pr = rect(colCross, y, btnW, 28)
+    let nr = rect(colCross + btnW + 6, y, btnW, 28)
+    if ui.textButton(&"le-prev{slot}", pr, "Previous", enabled = can): a.leCross[slot] = -1
+    if ui.textButton(&"le-next{slot}", nr, "Next", enabled = can): a.leCross[slot] = 1
+    if key.len == 0:
+      ui.tip(rect(pr.x, y, nr.x + nr.w - pr.x, 28), "Needs the sound in a file on this computer")
+    else:
+      ui.tip(pr, &"Move {name} back to where the sound crosses zero")
+      ui.tip(nr, &"Move {name} on to where the sound crosses zero")
+  ui.rect(rect(0, 112, W, 1), colBorder)
+  # What the marks dragged on the seek bar snap to, in a menu that stays
+  # open as its items are ticked.
+  let snapR = rect(W - 16 - 120, 120, 120, 28)
+  a.snapButton(ui, a.leMenus, "le-snap", snapR,
+    "What the loop's marks snap to as they're dragged on the seek bar")
+  ui.textIn("Duration", rect(16, 122, 140, 24), colTextDim)
+  ui.textIn(fmtTime(lb - la, true, dur), rect(170, 122, snapR.x - 178, 24), colText)
+  ui.textIn("Audio similitude", rect(16, 150, 140, 24), colTextDim)
+  let (ready, sim) = a.leSimilitude
+  let simText = if key.len == 0: "No sound on disk"
+                elif not ready: "Measuring…"
+                elif math.isNaN(sim): "Unknown: no sound decoded"
+                else: formatFloat(sim * 100, ffDecimal, 1) & "%"
+  let simR = rect(170, 150, W - 186, 24)
+  ui.textIn(simText, simR, if ready and not math.isNaN(sim): colText else: colTextDim)
+  ui.tip(rect(16, 150, W - 32, 24),
+    "How seamless the jump from B to A sounds as it plays: 100% is unheard")
+  discard ui.tabNavigate()
+  ui.captured = false
+  a.leMenus.updatePopups(ui, newMenuRoot(), a.buildSnapMenu(bookmark = false))
+  if not a.leMenus.isOpen: ui.drawTooltip()
+  a.leSk.endUi()
+  ui.endFrame()
+  if shot.len > 0: dialogImage(size).writeFile(shot.changeFileExt("") & "-loopedit.png")
+  a.endDialogDraw(w, a.leSk, size)
+  a.leMenus.renderPopups(ui, if shot.len == 0: nil else:
+    proc (level: int, image: Image) =
+      image.writeFile(shot.changeFileExt("") & &"-loopsnap{level}.png"),
+    main = a.window)
+
 proc renderSyncProps(a: App, shot: string) =
   ## Draws Synchronize > Properties; its changes apply as they are made.
   if a.overlay != ovSync: return
@@ -19368,6 +20466,35 @@ proc renderSyncProps(a: App, shot: string) =
   of saSeconds:
     a.cfg.syncOffsetSeconds = d.useSeconds
     a.cfg.save()
+
+proc renderPlugins(a: App, shot: string) =
+  ## Draws View > Plugins...; a plugin turned on or off is at once.
+  if a.overlay != ovPlugins: return
+  let w = a.plugWin
+  let ui = a.plugUi
+  if w.closeRequested:
+    w.closeRequested = false
+    a.closePlugins()
+    return
+  let size = w.size
+  if size.x <= 0 or size.y <= 0: return
+  if not a.beginDialogDraw(w, a.plugSk, size): return  # retried next frame
+  ui.beginFrame()
+  a.plugSk.beginUi(w, size)
+  glViewport(0, 0, size.x, size.y)
+  glClearColor(colPanel.r.float32 / 255, colPanel.g.float32 / 255,
+    colPanel.b.float32 / 255, 1)
+  glClear(GL_COLOR_BUFFER_BIT)
+  let action = a.plugDlg.draw(ui, rect(vec2(0, 0), ui.size), a.cfg)
+  ui.drawTooltip()
+  a.plugSk.endUi()
+  ui.endFrame()
+  if shot.len > 0: dialogImage(size).writeFile(shot.changeFileExt("") & "-plugins.png")
+  a.endDialogDraw(w, a.plugSk, size)
+  case action
+  of paNone: discard
+  of paClose: a.closePlugins()
+  of paToggle: a.togglePlugin(Plugins[a.plugDlg.changed].id)
 
 proc renderTagProps(a: App, shot: string) =
   ## Draws the playlist's Properties; OK and Apply write its edits.
@@ -20106,7 +21233,10 @@ proc shortcutColumns(a: App): array[2, seq[ShortcutGroup]] =
       ("Tracker chart: zoom at cursor", "Ctrl+Wheel"),
       ("Tracker chart: pan", "Ctrl+Drag video"),
       ("Tracker chart: fit to the frame", "Ctrl+Middle-click video"),
-      ("Toggle seek snapping", "Shift+Drag seek bar"),
+      ("Toggle seek or mark snapping", "Shift+Drag seek bar"),
+      ("Edit Loop open: move a loop mark", "Drag it on seek bar"),
+      ("Edit Loop open: move the whole loop", "Drag line under seek bar"),
+      ("Edit Bookmark open: move its bookmark", "Drag it on seek bar"),
       ("Make the waveform seek bar taller", "Drag its top edge"),
       ("Repeat options", "Right-click loop button"),
       ("Select word / all in a text field", "Double / Triple-click"),
@@ -20492,6 +21622,7 @@ proc frame(a: App) =
   if a.cfg.showRunLog: a.runLogPanel(rlRect)
   a.tkButton = Rect()
   a.seekGrip = Rect()
+  a.markHover = ldNone
   if bottomVisible and bottomH > 0:
     var y = H - bottomH
     if a.cfg.showSeekBar:
@@ -20525,6 +21656,8 @@ proc frame(a: App) =
       if ui.pressed(): a.cmdWin.activate()
     of ovSync:
       if ui.pressed(): a.syncWin.activate()
+    of ovPlugins:
+      if ui.pressed(): a.plugWin.activate()
     of ovTags:
       if ui.pressed(): a.tagWin.activate()
     of ovYtdlp:
@@ -20589,6 +21722,7 @@ proc frame(a: App) =
               elif edge * {weTopLeft, weBottomRight} != {}: ptResizeNWSE
               elif edge != {}: ptResizeNESW
               elif itemDrag: ptMoving
+              elif a.markDrag != ldNone or a.markHover != ldNone: ptResize
               elif hide: ptHidden elif libSplitHover: ptResizeV elif resize: ptResize
               elif resizeV: ptResizeV
               elif overLog: ptText
@@ -20641,6 +21775,7 @@ proc frame(a: App) =
   a.renderCommands(shot)
   a.renderPick(shot)
   a.renderSyncProps(shot)
+  a.renderPlugins(shot)
   a.renderTagProps(shot)
   a.renderAvsList(shot)
   a.renderTypes(shot)
@@ -20649,6 +21784,7 @@ proc frame(a: App) =
   a.renderConfirm(shot)
   a.renderUpdate(shot)
   a.renderEqualizer(shot)
+  a.renderLoopEdit(shot)
 
 # --- setup & main loop --------------------------------------------------------
 
@@ -20660,6 +21796,7 @@ proc keyUi(a: App): Ui =
   of ovJumpTo: a.jmpUi
   of ovCommands: a.cmdUi
   of ovSync: a.syncUi
+  of ovPlugins: a.plugUi
   of ovTags: a.tagUi
   of ovYtdlp: a.ytUi
   of ovEmbed: a.embUi
@@ -20760,6 +21897,30 @@ proc runScriptStep(a: App, st: ScriptStep) =
     let i = n.children.mapIt(it.label).find(arg)
     if i >= 0 and n.children[i].enabled and n.children[i].action != nil: n.children[i].action()
     else: stderr.writeLine "sbaction: no enabled item ", arg
+  of "ledump":  # Edit Loop: the marks, as dragged, and the similitude
+    let (la, lb) = a.shownLoop
+    let (ready, sim) = a.leSimilitude
+    stderr.writeLine &"loopedit open={a.loopEditOpen} loop={a.loopA:.6f}-{a.loopB:.6f} shown={la:.6f}-{lb:.6f} ",
+      &"ab={a.abLoop} drag={a.markDrag} hover={a.markHover} ptr={a.pointerShape} cross={a.leCross} texts={a.leText} ",
+      &"ready={ready} sim={sim * 100:.2f} key={a.leSound.key} keys={a.leKeysKey}/{a.leKeys.len}/{a.leFrames.len}/{a.leKeysDone} ",
+      &"iframe={loopclips.keyframeAt(a.leKeys, a.leFrames, la)},{loopclips.keyframeAt(a.leKeys, a.leFrames, lb)}",
+      &" snap={a.cfg.loopSnapBookmarks},{a.cfg.loopSnapChapters},{a.cfg.loopSnapKeyframes},{a.cfg.loopSnapZero},{a.cfg.loopSnapEnds} clips=",
+      a.leClips.mapIt(&"{it.t0:.3f}..{it.t1:.3f}/{loopclips.frames(it)}/{it.error}").join(",")
+  of "lesnap":  # Edit Loop's Snap to menu opened, as its button does
+    a.leMenus.openContext(vec2(404, 148), sticky = true, keep = rect(404, 120, 120, 28))
+  of "rensnap":  # Edit Bookmark's Snap to menu opened, as its button does
+    a.renMenus.openContext(vec2(264, 124), sticky = true, keep = rect(264, 96, 120, 28))
+  of "bmdragdump":  # Edit Bookmark: the bookmark, as dragged, and its Snap to
+    stderr.writeLine &"bookmark open={a.overlay == ovRename} t={a.renTime:.6f} text={a.renTimeText} ",
+      &"drag={a.markDrag} hover={a.markHover} ptr={a.pointerShape} dragT={a.bmDragT:.6f} exact={a.bmDragExact} cross={a.leCross} ",
+      &"snap={a.snapKinds(true)} marks=", a.fileBookmarks.mapIt(&"{it.time:.6f}").join(","),
+      &" clip2={a.leClips[2].t0:.3f}..{a.leClips[2].t1:.3f}/{loopclips.frames(a.leClips[2])}"
+  of "snapset":  # loop|bookmark kind on|off: a Snap to item set (kind: skZero...)
+    let f = a.snapFields(st.args[0] == "bookmark")[parseEnum[SnapKind](st.args[1])]
+    if f != nil: f[] = st.args[2] == "on"
+
+  of "lecross":  # slot dir: Edit Loop's Previous (-1) or Next (1) zero crossing for A (0) or B (1)
+    a.leCross[parseInt(st.args[0])] = parseInt(st.args[1])
   of "wavedump":  # the seek bar's waveform: what it's of and how far decoded
     let wv = a.wave
     stderr.writeLine "wave key=", a.waveKey.replace("\x00", "|"), " h=", a.seekBarH,
@@ -20793,6 +21954,14 @@ proc runScriptStep(a: App, st: ScriptStep) =
   of "playdump": stderr.writeLine "play paused=", a.player.paused, " stopped=", a.player.stopped,
     " fullscreen=", a.fullscreen, " t=", a.player.timePos.formatFloat(ffDecimal, 2)
   of "pldump": stderr.writeLine "playlist ", a.plIndex, " ", $a.playlist.mapIt(it.extractFilename)
+  of "plugdump":  # the plugins turned on, ModArchive Music's state and the Default playlist
+    let m = a.modArc
+    let s = a.scratchTab
+    stderr.writeLine "plugins on=", $a.pluginsOn.mapIt(it.id), " modarc playing=", m.playing,
+      " want=", m.want, " fetching=", modarchive.running(m.job), " pick=", modarchive.running(m.pick), " ready=", m.ready.id, ":", m.ready.file,
+      " failures=", m.failures, " default=", $a.tabEntries(s).mapIt(it.extractFilename),
+      " playingTab=", a.tabPlaying, " scratch=", s, " entry=", a.playingEntry.extractFilename,
+      " t=", a.player.timePos.formatFloat(ffDecimal, 1), "/", a.player.duration.formatFloat(ffDecimal, 1)
   of "vgmdump":  # the file playing as a game audio stream (vgmstream) or not
     let p = a.player
     stderr.writeLine "vgm path=", p.path.extractFilename, " source=", p.source, " duration=",
@@ -20830,7 +21999,8 @@ proc runScriptStep(a: App, st: ScriptStep) =
     stderr.writeLine "librows ", $a.libRows[0 ..< min(a.libRows.len, 30)].mapIt(
       ix.files[it].path.extractFilename & (if ix.files[it].probed: "" else: "?"))
     stderr.writeLine "libcols ", $a.cfg.libraryColumns, " ", $a.cfg.libraryColumnWidths,
-      " groups=", $a.libGroups, " collapsed=", $a.cfg.libraryCollapsed
+      " groups=", $a.libGroups, " searching=", a.libSearchOn, " collapsed=", $a.libFolds,
+      " saved=", a.cfg.libraryCollapsed.len
     stderr.writeLine "libsel ", $a.libSelectedPaths.mapIt(it.extractFilename), " cursor=",
       a.libCursor.extractFilename, " list=", (a.libListRect.x.int, a.libListRect.y.int,
       a.libListRect.w.int, a.libListRect.h.int), " height=", a.cfg.libraryHeight.int
@@ -20846,6 +22016,8 @@ proc runScriptStep(a: App, st: ScriptStep) =
       stderr.writeLine "libtree ", repeat("  ", n.depth),
         (if n.kids: (if n.open: "v " else: "> ") else: "  "),
         (if n.lib.len == 0: "All" elif n.folder.len == 0: n.lib else: n.folder.lastPathPart),
+        (if n.folder.len > 0 and a.libTrees.getOrDefault(n.lib).parents.hasKey(n.folder):
+           " [" & a.libTrees.getOrDefault(n.lib).parents[n.folder] & "]" else: ""),
         (if n.lib == a.cfg.libraryShown and n.folder == a.cfg.libraryFolder: " *" else: "")
   of "libselect": a.libSelectRow(parseInt(st.args[0]), st.args.len > 1)  # selects row i (i +: from the anchor to it)
   of "libgroup": a.libToggleGroup(arg)  # label: a folder group's header clicked (Group by Folder)
@@ -21411,6 +22583,7 @@ proc main() =
     cmdDlg: newCmdDialog(), pickDlg: newPickDialog(), tkCorrection: true)
   crashlog.snapshot = proc (): string = a.crashState
   a.cfg = loadConfig()
+  a.loadPlugins()
   # Enable reverse playback starts off, whatever the last session left,
   # unless its Always is on.
   if not a.cfg.reversePlaybackAlways: a.cfg.reversePlayback = false
@@ -21542,6 +22715,8 @@ proc main() =
   a.window.setAspectHints(0, ivec2(0, 0), a.minWindow)
   a.menus = newMenuSystem()
   a.avsMenus = newMenuSystem()
+  a.leMenus = newMenuSystem()
+  a.renMenus = newMenuSystem()
   a.optMenus = newMenuSystem()
   a.library = newLibIndex()
   a.cfg.seedLibraries()
@@ -21641,6 +22816,7 @@ proc main() =
     if a.cmdWin != nil: a.cmdWin.runeInputEnabled = true
     if a.pickWin != nil: a.pickWin.runeInputEnabled = true
     if a.syncWin != nil: a.syncWin.runeInputEnabled = true
+    if a.plugWin != nil: a.plugWin.runeInputEnabled = true
     if a.tagWin != nil: a.tagWin.runeInputEnabled = true
     if a.avsWin != nil: a.avsWin.runeInputEnabled = true
     if a.ytWin != nil: a.ytWin.runeInputEnabled = true
@@ -21648,6 +22824,7 @@ proc main() =
     if a.cfmWin != nil: a.cfmWin.runeInputEnabled = true
     if a.upWin != nil: a.upWin.runeInputEnabled = true
     if a.eqWin != nil: a.eqWin.runeInputEnabled = true
+    if a.leWin != nil: a.leWin.runeInputEnabled = true
 
   proc step(): bool =
     ## One pass of the main loop after reading events; false when there was
@@ -21677,6 +22854,8 @@ proc main() =
       a.dirtyUntil = now() + 0.5
     if a.menus.pollInput(): a.dirtyUntil = now() + 1.2
     if a.avsMenus.pollInput(): a.dirtyUntil = now() + 1.2
+    if a.leMenus.pollInput(): a.dirtyUntil = now() + 1.2
+    if a.renMenus.pollInput(): a.dirtyUntil = now() + 1.2
     if a.optMenus.pollInput(): a.dirtyUntil = now() + 1.2
     if takeFrameReady(): a.frameFlag = true
     if takePreviewReady(): a.previewFlag = true
@@ -21786,6 +22965,7 @@ proc main() =
       a.fitWindowToVideo()
     a.queueGapless()
     a.handleEof()
+    a.tickPlugins()
     a.settleEnd()
     # Re-checked every iteration while unfocused, so menus opened or kept
     # open after the focus left still close. The grace period also counts
@@ -21807,6 +22987,22 @@ proc main() =
        not (pointerButtonsDown() and a.avsMenus.pointerOverPopup(a.avsUi)):
       a.avsMenus.close()
       a.dirtyUntil = now() + 0.5
+    # Edit Loop's Snap to: the same, for its window.
+    if not a.leMenus.isOpen: a.leMenuOpenedAt = 0
+    elif a.leMenuOpenedAt == 0: a.leMenuOpenedAt = now()
+    if a.leMenus.isOpen and a.leWin != nil and not a.leWin.focused and
+       now() - a.leMenuOpenedAt > 0.15 and
+       not (pointerButtonsDown() and a.leMenus.pointerOverPopup(a.leUi)):
+      a.leMenus.close()
+      a.dirtyUntil = now() + 0.5
+    # Edit Bookmark's Snap to: the same, for its window.
+    if not a.renMenus.isOpen: a.renMenuOpenedAt = 0
+    elif a.renMenuOpenedAt == 0: a.renMenuOpenedAt = now()
+    if a.renMenus.isOpen and a.renWin != nil and not a.renWin.focused and
+       now() - a.renMenuOpenedAt > 0.15 and
+       not (pointerButtonsDown() and a.renMenus.pointerOverPopup(a.renUi)):
+      a.renMenus.close()
+      a.dirtyUntil = now() + 0.5
     # Options' menus: the same, for its window.
     if not a.optMenus.isOpen: a.optMenuOpenedAt = 0
     elif a.optMenuOpenedAt == 0: a.optMenuOpenedAt = now()
@@ -21818,13 +23014,14 @@ proc main() =
     # Ctrl, Shift and Alt held as a window gains focus, and their release.
     if now() - a.modSyncAt >= 0.03:
       a.modSyncAt = now()
-      for w in [a.window, a.optWin, a.renWin, a.jmpWin, a.cmdWin, a.pickWin, a.syncWin, a.ytWin, a.embWin,
-                a.cfmWin, a.upWin, a.eqWin, a.tagWin, a.avsWin, a.typesWin]:
+      for w in [a.window, a.optWin, a.renWin, a.jmpWin, a.cmdWin, a.pickWin, a.syncWin, a.plugWin, a.ytWin, a.embWin,
+                a.cfmWin, a.upWin, a.eqWin, a.leWin, a.tagWin, a.avsWin, a.typesWin]:
         if w != nil and w.focused and w.syncModifiers():
           a.inputPending = true
           a.dirtyUntil = max(a.dirtyUntil, now() + 0.1)
     a.pollLibrary()
     a.pollSubEditor()
+    a.pollSnapEdits()
     a.applyOnTop()
     a.applyKeepAwake()
     a.syncMediaControls()
@@ -21864,8 +23061,8 @@ proc main() =
       stepping = true
       discard step()
       # Handled: the main loop mustn't handle it again once pollEvents returns.
-      for w in [a.window, a.optWin, a.renWin, a.jmpWin, a.cmdWin, a.pickWin, a.syncWin, a.ytWin, a.embWin,
-                a.cfmWin, a.upWin, a.eqWin, a.tagWin, a.avsWin]:
+      for w in [a.window, a.optWin, a.renWin, a.jmpWin, a.cmdWin, a.pickWin, a.syncWin, a.plugWin, a.ytWin, a.embWin,
+                a.cfmWin, a.upWin, a.eqWin, a.leWin, a.tagWin, a.avsWin]:
         if w != nil: w.clearFrameInput()
       enableRunes()
       stepping = false)
@@ -21894,6 +23091,8 @@ proc main() =
   # The waveform's ffmpeg goes: following a file, its worker waits in a read
   # that holds its stream's lock, which exit() waits for (to flush it).
   waveform.cancel()
+  loopclips.cancel()
+  loopclips.cancelKeyframes()
   if a.eqUnsaved.len > 0: a.saveEqualizer()
   a.saved.save()
   a.saveLinkInfos()
@@ -21927,8 +23126,8 @@ proc main() =
   # The windows go now, not when the process is gone: a library thread
   # waiting on a share that never answers keeps the process (and the
   # windows with it, frozen) around until the share does.
-  for w in [a.window, a.optWin, a.renWin, a.jmpWin, a.cmdWin, a.pickWin, a.syncWin, a.ytWin, a.embWin,
-            a.cfmWin, a.upWin, a.eqWin, a.tagWin, a.avsWin, a.typesWin]:
+  for w in [a.window, a.optWin, a.renWin, a.jmpWin, a.cmdWin, a.pickWin, a.syncWin, a.plugWin, a.ytWin, a.embWin,
+            a.cfmWin, a.upWin, a.eqWin, a.leWin, a.tagWin, a.avsWin, a.typesWin]:
     if w != nil and w.visible: w.visible = false
   pollEvents()
   if a.upRestart: relaunch()

@@ -311,14 +311,19 @@ proc stripedColumn*(ui: Ui, x, y0, y1: float32, color: ColorRGBX, origin: float3
   ## The 1-unit column at x, from y0 to y1, as the 45-degree stripes of
   ## stripes(r) cross it, `origin` being stripeOrigin(r): columns side by
   ## side draw one striped shape, in step with r's.
-  var y = y0
-  while y < y1:
-    let phase = floorMod(x + y - origin, period)
-    if phase < width:
-      let e = min(y1, y + width - phase)
-      ui.sk.drawRect(vec2(x, y), vec2(1, e - y), color)
-      y = e
-    else: y += period - phase
+  # Stripe k covers x + y - origin in [k * period, k * period + width). Walked
+  # by a counted k: stepping y by what's left of a stripe stalled on float32
+  # rounding (a step of 0) and froze the app with a black window.
+  let s = x.float64 - origin.float64
+  let span = y1.float64 - y0.float64
+  if not (span > 0 and span < 1e6 and abs(s) < 1e9 and period > 0): return  # NaN fails too
+  let p = period.float64
+  let k0 = floor((y0.float64 + s) / p)
+  for i in 0 .. int(span / p) + 1:
+    let top = (k0 + i.float64) * p - s
+    let a = max(y0.float64, top)
+    let b = min(y1.float64, top + width.float64)
+    if b > a: ui.sk.drawRect(vec2(x, a.float32), vec2(1, float32(b - a)), color)
 
 proc border*(ui: Ui, r: Rect, color: ColorRGBX, t = 1'f32) =
   ui.sk.drawRect(r.xy, vec2(r.w, t), color)
@@ -431,7 +436,13 @@ proc iconButton*(ui: Ui, id: string, r: Rect, iconName: string, tooltip = "",
   if hov and ui.window.buttonReleased[MouseLeft] and ui.pressId == id:
     result = true
 
-proc textButton*(ui: Ui, id: string, r: Rect, label: string, primary = false): bool =
+proc textButton*(ui: Ui, id: string, r: Rect, label: string, primary = false,
+                 enabled = true): bool =
+  if not enabled:
+    ui.rect(r, colPanelRaised)
+    ui.border(r, colBorder)
+    ui.textIn(label, r, colTextDisabled, h = CenterAlign)
+    return
   let hov = ui.hover(r)
   let focused = ui.tabStop(id, r)
   if hov and ui.pressed():
@@ -1373,6 +1384,8 @@ proc timeField*(ui: Ui, id: string, r: Rect, text: var string, value: var float,
     delta = if ui.scroll() < 0: step else: -step
     ui.scrollConsumed = true
   if eeCommitted notin ev and delta == 0: return
+  # Left as shown: no change (it's to the millisecond, value may be finer).
+  if delta == 0 and text == fmtTime(value, true, dur): return
   # Steps go from what was typed, when it reads as a time.
   var v = value
   try: v = parseTime(text)

@@ -65,23 +65,23 @@ type
     error: string
     ffmpeg: Process        ## decoding the latest request, to kill when it goes stale
 
-  Reader = object
-    o: Stream              ## ffmpeg's stdout, when not a render
-    render: pointer        ## midistream's, for a MIDI file
-    game: bool             ## render is vgm's
+  Reader* = object
+    o*: Stream             ## ffmpeg's stdout, when not a render
+    render*: pointer       ## midistream's, for a MIDI file
+    game*: bool            ## render is vgm's
 
 var
   sh: Shared
   worker: Thread[void]
   inited: bool
 
-proc read(r: Reader, dst: pointer, n: int): int =
+proc read*(r: Reader, dst: pointer, n: int): int =
   {.cast(gcsafe).}:
     result = if r.game: vgm.renderRead(r.render, dst, n)
              elif r.render != nil: renderRead(r.render, dst, n)
              else: r.o.readData(dst, n)
 
-proc readFull(r: Reader, dst: pointer, n: int): int =
+proc readFull*(r: Reader, dst: pointer, n: int): int =
   ## n bytes unless the sound ends first (a pipe hands them in pieces).
   while result < n:
     let got = r.read(cast[ptr UncheckedArray[byte]](dst)[result].addr, n - result)
@@ -108,13 +108,13 @@ proc publish(gen, first: int, peak, rms: var seq[float32], reach: float): bool =
   rms.setLen 0
   true
 
-proc scan(r: Reader, bucket, at: float, gen: int): string =
-  ## Reads the float WAV r gives into buckets, its start at `at` seconds;
-  ## why it couldn't, else "".
+proc wavHeader*(r: Reader, rate, chans: var int): string =
+  ## Reads the float WAV's header up to its samples: their rate and
+  ## channels; why it couldn't, else "".
   var head: array[12, byte]
   if r.readFull(head[0].addr, 12) != 12 or fourcc(head, 0) != "RIFF":
     return "no sound decoded"
-  var (rate, chans) = (0, 0)
+  (rate, chans) = (0, 0)
   while true:
     var ch: array[8, byte]
     if r.readFull(ch[0].addr, 8) != 8: return "the decoded sound ended early"
@@ -125,6 +125,13 @@ proc scan(r: Reader, bucket, at: float, gen: int): string =
       return "the decoded sound ended early"
     if id == "fmt " and size >= 16: (chans, rate) = (u16(body, 2), u32(body, 4))
   if rate <= 0 or chans <= 0: return "no audio format in the decoded sound"
+
+proc scan(r: Reader, bucket, at: float, gen: int): string =
+  ## Reads the float WAV r gives into buckets, its start at `at` seconds;
+  ## why it couldn't, else "".
+  var (rate, chans) = (0, 0)
+  let err = r.wavHeader(rate, chans)
+  if err.len > 0: return err
   # The bucket filling, and the frame that ends it.
   var idx = int(at / bucket)
   var edge = (float(idx + 1) * bucket - at) * rate.float

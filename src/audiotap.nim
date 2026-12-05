@@ -80,7 +80,11 @@ when defined(linux):
     paCtxSinkByIndex: proc (c: pointer, idx: uint32, cb: InfoCb, ud: pointer): pointer {.cdecl.}
     paOpUnref: proc (o: pointer) {.cdecl.}
     paProplistGets: proc (p: pointer, key: cstring): cstring {.cdecl.}
-    paStreamNew: proc (c: pointer, name: cstring, ss: ptr PaSampleSpec, map: pointer): pointer {.cdecl.}
+    paProplistNew: proc (): pointer {.cdecl.}
+    paProplistSets: proc (p: pointer, key, value: cstring): cint {.cdecl.}
+    paProplistFree: proc (p: pointer) {.cdecl.}
+    paStreamNewProps: proc (c: pointer, name: cstring, ss: ptr PaSampleSpec, map: pointer,
+                            props: pointer): pointer {.cdecl.}
     paStreamSetMonitor: proc (s: pointer, idx: uint32): cint {.cdecl.}
     paStreamSetReadCb: proc (s: pointer, cb: ReadCb, ud: pointer) {.cdecl.}
     paStreamSetStateCb: proc (s: pointer, cb: StateCb, ud: pointer) {.cdecl.}
@@ -135,7 +139,10 @@ when defined(linux):
     get(paCtxSinkByIndex, "pa_context_get_sink_info_by_index")
     get(paOpUnref, "pa_operation_unref")
     get(paProplistGets, "pa_proplist_gets")
-    get(paStreamNew, "pa_stream_new")
+    get(paProplistNew, "pa_proplist_new")
+    get(paProplistSets, "pa_proplist_sets")
+    get(paProplistFree, "pa_proplist_free")
+    get(paStreamNewProps, "pa_stream_new_with_proplist")
     get(paStreamSetMonitor, "pa_stream_set_monitor_stream")
     get(paStreamSetReadCb, "pa_stream_set_read_callback")
     get(paStreamSetStateCb, "pa_stream_set_state_callback")
@@ -220,7 +227,19 @@ when defined(linux):
     if not s.used or s.stream != nil or u32At(info, SkIndex) != s.sink: return
     let monitor = cast[cstring](ptrAt(info, SkMonitorName))
     var spec = PaSampleSpec(format: SampleFloat32le, rate: TapRate, channels: 2)
-    let st = paStreamNew(c, "Majestic visualizer", addr spec, nil)
+    # A recording stream reads as microphone use to the desktops (Plasma's
+    # and GNOME's indicators) unless it carries a level meter's id, as
+    # pavucontrol's meters do; it records only our own sound. No volume or
+    # target saved under that shared id (WirePlumber's own setting; on
+    # PulseAudio a restore key of our own).
+    let props = paProplistNew()
+    discard paProplistSets(props, "application.id", "org.PulseAudio.pavucontrol")
+    discard paProplistSets(props, "state.restore-props", "false")
+    discard paProplistSets(props, "state.restore-target", "false")
+    discard paProplistSets(props, "module-stream-restore.id",
+                           "source-output-by-application-name:Majestic Media Player visualizer")
+    let st = paStreamNewProps(c, "Majestic visualizer", addr spec, nil, props)
+    paProplistFree(props)
     if st == nil: return
     discard paStreamSetMonitor(st, s.input)
     paStreamSetReadCb(st, onRead, ud)
