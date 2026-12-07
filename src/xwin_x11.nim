@@ -140,6 +140,7 @@ proc XUnmapWindow(d: XDisplay, w: XID): cint {.importc, cdecl.}
 proc XCheckWindowEvent(d: XDisplay, w: XID, mask: clong, ev: ptr XEventBuf): cint {.importc, cdecl.}
 proc XSync(d: XDisplay, discardEvents: cint): cint {.importc, cdecl.}
 proc XMoveWindow(d: XDisplay, w: XID, x, y: cint): cint {.importc, cdecl.}
+proc XResizeWindow(d: XDisplay, w: XID, width, height: cuint): cint {.importc, cdecl.}
 proc XGetWindowProperty(d: XDisplay, w: XID, prop: Atom, offset, length: clong,
   delete: cint, reqType: Atom, actualType: ptr Atom, actualFormat: ptr cint,
   nitems, bytesAfter: ptr culong, data: ptr pointer): cint {.importc, cdecl.}
@@ -248,6 +249,15 @@ proc startWindowResize*(window: Window, edge: WindowEdge) =
 proc setClientSize*(window: Window, size: IVec2) =
   ## Resizes the window so its content is size (the WM frame is its own).
   window.size = size
+
+proc askClientSize*(window: Window, size: IVec2) =
+  ## Asks for the content size without waiting for it, as setClientSize
+  ## does (until it comes or the WM refuses it): while KWin's own drag of an
+  ## edge is held, it neither grants nor refuses one.
+  let d = glXGetCurrentDisplay()
+  if d == nil: return
+  discard XResizeWindow(d, window.xid, size.x.cuint, size.y.cuint)
+  discard XFlush(d)
 
 proc setDecorated*(window: Window, on: bool) =
   ## Shows or hides the WM's title bar and borders (_MOTIF_WM_HINTS

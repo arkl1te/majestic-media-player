@@ -319,6 +319,19 @@ it held, to commit.
   without hooks. Ticking it on a playlist in no file asks where to save it first. It's greyed out for
   a read-only file (`access(W_OK)`, rechecked on each check), while synchronized, and for a playlist
   in no file holding a YouTube playlist link not yet listed, until it's saved to a file.
+- Deleting files from the Library: Delete (the Remove Bookmark Or Playlist Item command, routed in
+  `runAction` while `libFocused`; nothing from the libraries' column) or the files' menu Delete...
+  (`libAskTrash`) asks first (`showConfirm` with its Don't ask me again box, `dontAsk`; Options >
+  Libraries' `libraryAskTrash` brings the question back), then `trashLibrary`. Links, cue tracks and
+  bank songs are passed over. The file playing gives way first (`leaveFiles`): Next, again while the
+  next is one of them too, else the player lets go without emptying the Default playlist as Close
+  would. `trashTick` then moves each one through `src/trash.nim` (gio trash, else kioclient move
+  trash:/, else trash-put, run as a process and polled; Windows: `SHFileOperationW` FO_DELETE with
+  FOF_ALLOWUNDO, after mpv lets go, retried for 5 s); ModArchive Music's downloads
+  (`moduleIdOf` > 0) are deleted outright (`modarchive.forget`). What went (`dropGone`) leaves every
+  playlist (one undo step each) and the queue, and the libraries holding it walk again. Test kit
+  `tmp/trashdel/` (`run.sh` copies the media and points XDG_DATA_HOME at its own trash; MMP_SCRIPT
+  steps `libfocus`, `cfmtext`, `cfmtick`, `trashdump`).
 - Panel keyboard focus: the playlists' side column, the playlist's entries, the libraries' column
   and the Library's files take the arrow keys (`plSideKeys`, `plArrows`, `libCatKeys`, `libArrows`;
   `panelStop` reads which) once clicked or reached with Tab / Shift+Tab (`panelTab` cycles
@@ -380,7 +393,10 @@ it held, to commit.
   merges one with the shown columns), `toggleColumn` shows a column back at its place, and a header
   drag (`moveColumn`) moves the column in the order too, before the one it now precedes, leaving
   the hidden ones where they are.
-  Playlist groups (the column header's Show groups, `playlistGroups`, shared by every playlist):
+  Its "Override groups for this playlist" does the same for Show groups (`PlaylistTab.ownGroups`/
+  `groups`, starting as `playlistGroups`; `plShowGroups` picks the one in use); the grouping pattern
+  stays shared.
+  Playlist groups (the column header's Show groups, `playlistGroups`, unless overridden):
   a header row over each run of consecutive entries whose `playlistGroupPattern` reads the same,
   as foobar2000 groups them (the same album twice apart gets two headers). The pattern is foobar2000
   title formatting, written by `formatTitle` in folderpics.nim (the folder pictures' evaluator in
@@ -423,7 +439,18 @@ it held, to commit.
   `flexX`). Dragging the right edge resizes the side column, the left edge the video frame
   (`edgeFlexedPanel`); with Shift held (`shiftHeld`, read each frame, so it can change mid-drag) the
   other way around; narrowing, once that one is at its narrowest (`PlaylistMinWidth`, or half of
-  `MinWindow` for the video frame, as the column's grip leaves it), the other narrows. Any other
+  `MinWindow` for the video frame, as the column's grip leaves it), the other narrows. With a real
+  video open (`hasRealVideo`, not cover art), both edges' drags go to the side column
+  (`videoEdgeFlex`; Shift: to the video frame) and the video frame keeps its size: past
+  `PlaylistMinWidth` the column, laid out that wide, slides under the window's right edge
+  (`sideCut`, the layout's `plShownW`), and once all covered it closes, `cfg.playlistWidth` going
+  back to its width before the drag (`sideDragFrom`). Xwayland never sees KWin's drag let go
+  (`pointerButtonsDown` stays false), so `settleSideDrag` ends it once the width holds still
+  `SideDragIdle`; a column left partly covered then snaps, closed with the window narrowed if less
+  than half shows, else whole with the window widened. KWin ignores a resize while its drag is
+  held, and Windy's `size=` freezes 0.5 s waiting for one: the snap's width is asked for with the
+  non-blocking `askClientSize` every `SideDragIdle` until it comes (or the drag goes on; 10 s
+  without it, the snap applies anyway). Any other
   resize (both edges moving: maximizing, tiling, and the half second after restoring) goes by
   `flexedPanel`: a wider window's room goes to whichever is wider (the video frame on a tie); on a
   narrower one, the wider gives its width down to the other's, then both narrow alike. A width
@@ -488,7 +515,16 @@ it held, to commit.
   registry under `HKEY_CURRENT_USER`; an app the user picked in Settings ▸
   Default apps still wins there, and the Formats page says so.
   Show all types (`assocShowAll`, `assocExtensions`) adds every type the player opens: MIDI,
-  every tracker module and game audio (`GameAudioExtensions`), left out of Select all. On Linux
+  every tracker module and the plugins' turned on, left out of Select all. A plugin adds its
+  types with `PluginInfo.types` (`PluginTypes`: `all` with Show all types, `usual` without it
+  too on Windows only); `followPlugins` hands them to `assoc` (`setPluginTypes`) as the player
+  starts and as one is turned on or off. A plugin's types while it's off, as a Custom library
+  keeps its types: only those that still open here are listed (`AssocItem.keptBy`, "(<plugin>
+  is off)" in the MIME column, left out of Select all), to be unticked; on Windows its `usual`
+  ones leave the player's Default apps capabilities unless associated (`registerApp`, asking
+  the registry). Built-in only (`assocBuiltInOnly`, `builtIn`) lists the player's own types
+  alone, no plugin's (kept ones included); applying from it leaves those as they are. Kit
+  `tmp/vgmplug/` (`assoctest`, scratch XDG dirs; `run.sh` seeds associations). On Linux
   a type the MIME database lacks gets the player's own, `audio/x-majestic-<ext>`: checked, it
   goes into `~/.local/share/mime/packages/majestic-media-player.xml` (then
   `update-mime-database`), unchecked it leaves, the file with its last one. Without the toggle,
@@ -574,7 +610,10 @@ it held, to commit.
   the buffered sound at the new speed: 1×→2× drops it 0.3 s, then it leaps 0.65 s ahead), so
   the clock runs on at the speed and eases toward `time-pos` over ~0.5 s, snapping only
   after a seek or loop. The chart lays rows out in pattern order around it,
-  so jumps show as jumps; between two consecutive rows it glides. Cells come from libopenmpt's
+  so jumps show as jumps; between two consecutive rows it glides, down too when a song steps
+  back through a pattern row by row (jk_neon.s3m's order 33), and a row the song turns back at
+  comes to the band's middle and goes back (`glide`). Across a jump the grid keeps its place, as
+  the next row starts, so only the rows change. Cells come from libopenmpt's
   own formatter at the widest of 0/10/6/3 characters (then the smaller font) that fits every
   channel. Redraws are capped at 144 fps while it plays (~10% of a core).
   While the next local file opens, the chart drawn last stays up (`chartHeld`) until that file
@@ -667,7 +706,15 @@ it held, to commit.
   `nim c -r src/wsaud.nim FILE.aud OUT.raw` decodes a file as the stream holds it.
 - Game audio (`src/vgm.nim`): the formats vgmstream plays (CRI ADX/HCA/AAX, Nintendo
   BRSTM/BCSTM/BFSTM/DSP, FSB, Wwise, ATRAC3/9, XMA...), through libvgmstream (built in, see
-  Building). `VgmExtensions` (`src/vgmexts.nim`) is vgmstream's own list without its "common"
+  Building). It's the Game Audio plugin (id `gameaudio`, on by default; see Plugins):
+  `gameAudioOn` (`src/vgmexts.nim`, an atomic the probers' threads read too) gates it all.
+  Off, `isVgmPath` is false for every path, so nothing of what follows runs (such files open
+  in FFmpeg, `<file>#<n>` is no entry, the probes and Media Info are FFmpeg's), and
+  `mediaExtensions()`/`gameAudioExtensions()` (`config.nim`) leave its types out of folders,
+  the Library (`libraryExts`; a Custom library keeps the types chosen), the Library's types
+  window and the Open File dialogs (`mediaFilters`); Options > Game Audio leaves the tree and
+  the search (`shown`), and Options > Formats its types but those still associated (see
+  Options ▸ Formats). `VgmExtensions` (`src/vgmexts.nim`) is vgmstream's own list without its "common"
   ones (wav, ogg, mp3: FFmpeg's, as foobar2000's component leaves them), those another format
   here has (tracker modules, `.aud`, `.idx`, asf, ogv) and videos mpv plays with their picture
   (`VgmVideoExtensions`: bik, smk, thp...). Folders gather `GameAudioExtensions`: that list
@@ -690,8 +737,9 @@ it held, to commit.
   name or `<file name> #<n>`; `vgmFile` is the file behind one. The playlist's prober, the
   Library and Properties take vgmstream's facts (length with loops, codec, layout, loop points),
   not FFmpeg's: it misreads some (`.aax` as Audible's, looped files at their raw length). Tags
-  go to `.m2c` files (one per song). Windows' Formats page offers `AssocGameAudioExtensions`;
-  Linux's lists them only with Show all types, as almost none has a MIME type (`.awb` is
+  go to `.m2c` files (one per song). Windows' Formats page offers the common ones (the
+  plugin's `usual` types, `AssocGameAudioExtensions` in `plugins.nim`); Linux's lists them only
+  with Show all types, as almost none has a MIME type (`.awb` is
   AMR-WB's): the player's own, made for it (see Options ▸ Formats).
 - MIDI chart: the tracker chart, fed by `src/midichart.nim` instead of libopenmpt (`TrackerSong`
   with `cellsOf`, `patRows`, `patBeats`, `labels`, `info`; the header tells bars and rows).
@@ -1195,7 +1243,11 @@ it held, to commit.
   header's menu picks the columns. Cell text comes from the index alone (`libCellText`; track, disc
   and year from the tags), never the disk. Group by Folder (that menu, `libraryGroupFolders`) puts the
   files under a header per folder, relative to the longest listed folder holding them and led by its
-  name ("Music / Album"; `groupRows`, a stable sort by that label, so the sorting holds within each):
+  name ("Music / Album"; `groupRows`, a stable sort by that label, so the sorting holds within each),
+  each library its own (`Library.grouping`, set as Group by Folder is ticked with it shown,
+  `toggleGroupFolders`; never set, it goes as All's, `libGroupFolders`; the ModArchive library
+  starts flat, a song per folder; `sameScan` compares the libraries without it, so it never
+  reconfigures the index nor marks Options > Libraries changed):
   the drawn rows are `libView`, a header being `-(group + 1)`; selection, Shift ranges and the arrow
   keys skip headers (`libFileRow`). A click on a header collapses or expands its folder
   (`libToggleGroup`), and the files area's and header's menus have Collapse All Groups and Expand
@@ -1269,8 +1321,8 @@ it held, to commit.
   `libtypes`, `libtypesclose`.
 
 - Run menu file lists (`cmdlines.nim`'s Run window section, `listSeed`, `execute`): a reference card whose content is `files` (Commands window: Reference > Files) is a list of files chosen on run, in the order the Run window's list gives them. The list: click, Ctrl+click and Shift+click select; dragging the selected files moves them (a line shows where, the list scrolls past its ends); with the list focused Up/Down/Home/End move (Shift selecting as they go), and as in the playlist Ctrl+Shift with them moves the selected files, Delete removes them, Ctrl+A selects all; Add... takes several files, a drop from a file manager (`pickWin.onFileDrop`, gathered like the main window's) goes in at the boundary under the pointer, a folder adding its media files in name order; Sort sorts by name, numbers by value (descending when sorted already; only the selection when two or more are selected). Rows show each file's length and picture size as shown (`MediaInfo.shownW`/`shownH`: rotation and pixel aspect applied), probed in the background before the playlist's (`probePickFiles`). A list starts with the playlist's selection when two or more files are selected (a link: its saved file, else left out), else the files it last ran with that still exist, else the file playing. Picks hold a list as its paths, a line each (paths with line breaks are left out). Pass as (`CmdPart.list`): `args`, a bash array expanded as `"${name[@]}"`; `ffconcat` (ffmpeg's concat demuxer script, `'\''` for a quote) or `lines`, a file `execute` writes to the temp folder, deleted when the run ends (`RunEntry.temps`). Run is refused with an empty list, and when a path card names one of the listed files (`sameFile` too): `ffmpeg -y` would write over a file it's still reading.
-- Plugins (`plugins.nim`, View > Plugins..., `showPlugins`, `renderPlugins`): compiled in, each turned on or off by id in the config (`Config.plugins`; not there: `PluginInfo.onByDefault`). What one adds is a `PluginHooks` (majestic.nim, made by `loadPlugins`), every hook optional and called only while it's on (`pluginsOn`): `runMenu` fills its submenu of Run (after Commands...), `videoMenu` and `playlistMenu` add contextual (purple) items on top of the video's and the playlist's menus (the latter for the entries selected), `next` may take on Next (`navigateLocal`, after the queue) and the playing playlist's end (`afterEof`, before After Playback), `takeLinks` acts on the links dropped that are its own, wherever they land (`dropFiles`, before it looks where: video, playlist rows, tabs), the rest opened as usual, `tick` runs every iteration, `turnedOff` as it's turned off.
-- ModArchive Music (`modArc*`, `src/modarchive.nim`): how the site's own player gets a module (`index.php?request=view_player&query=<id>`): libopenmpt (chiptune2.js) downloads `jsplayer.php?moduleid=<id>`, the module zipped (some come as they are), and plays it from memory. `query=random` is the player page of a random module: the id is in its jsplayer.php link, the file name in `<span id="modfilename">`, the title in the `<h1>`. The page's Download link (`api.modarchive.org/downloads.php?moduleid=<id>`, the module itself, unzipped) is the fallback. All through curl: the site answers a browser's User-Agent with 403, curl's own goes through. A module is kept as `<cache>/modarchive/<id>/<file>` (the folder ties an entry to its page, `moduleIdOf`, for Open Song in Browser: `index.php?request=view_by_moduleid&query=<id>`); the folders past 256 MB go, oldest first, unless in a playlist (`prune`). Play on: one fetched and played at the end of the Default playlist at once; while a song plays the next is fetched ahead (`ready`), added 10 s before the end of the last entry (`modArcLast`: a module from the archive, last in the Default playlist, nothing queued) for the playlist to go on to it, or played as Next is pressed there (`want` while it's still coming). A failed fetch is retried after 5 s, 10 s... and Play turns off after 5 in a row. A modarchive.org link dropped (`modArcTakeLinks`, `linkModuleId`): one naming a module (`moduleid=`, `request=view_by_moduleid` or `view_player` with `query=`, `module.php?<id>`) has it fetched (`fetchModule`: its player page for the name, `pick`) and played, Play turned on to go on at random after it; any other (the site itself) turns Play on, or plays the next random song at once when it's on. Script command `plugdump`; kit `tmp/modarch/` (`kw.sh` nested KWin, `run.sh`; `fakebin/xdg-open` prints the page instead of opening a browser, `run2.sh` with `FAKE=failbin` makes curl fail).
+- Plugins (`plugins.nim`, View > Plugins..., `showPlugins`, `renderPlugins`): compiled in, each turned on or off by id in the config (`Config.plugins`; not there: `PluginInfo.onByDefault`). What one adds is a `PluginHooks` (majestic.nim, made by `loadPlugins`), every hook optional and called only while it's on (`pluginsOn`): `runMenu` fills its submenu of Run (after Commands...), `videoMenu` and `playlistMenu` add contextual (purple) items on top of the video's and the playlist's menus (the latter for the entries selected), `next` may take on Next (`navigateLocal`, after the queue) and the playing playlist's end (`afterEof`, before After Playback), `takeLinks` acts on the links dropped that are its own, wherever they land (`dropFiles`, before it looks where: video, playlist rows, tabs), the rest opened as usual, `tick` runs every iteration, `turnedOn` and `turnedOff` as it's turned on or off. Game Audio (`gameAudioPlugin`) has those two hooks only: each sets `gameAudioOn` from the config and has the Library follow (`configure` walks again when the types change); the file playing plays on as it opened, the next one (the gapless queue included) opens as the plugin now says. Script command `plugtoggle <id>` turns one on or off as its checkbox does.
+- ModArchive Music (`modArc*`, `src/modarchive.nim`): how the site's own player gets a module (`index.php?request=view_player&query=<id>`): libopenmpt (chiptune2.js) downloads `jsplayer.php?moduleid=<id>`, the module zipped (some come as they are), and plays it from memory. `query=random` is the player page of a random module: the id is in its jsplayer.php link, the file name in `<span id="modfilename">`, the title in the `<h1>`. The page's Download link (`api.modarchive.org/downloads.php?moduleid=<id>`, the module itself, unzipped) is the fallback. All through curl: the site answers a browser's User-Agent with 403, curl's own goes through. A module's page (`index.php?request=view_by_moduleid&query=<id>`, `parseModulePage`) is read as it's fetched: its title (`<h1>`), its artists (Registered Artist(s), the `href="member.php?` links; many have none, and the page names no other), its genre ("n/a" for none) and the day it was uploaded ("downloaded N times since Fri 15th Nov 2002"); they go in its .m2c (`keepInfo`; fields already there stay), with `MODARCHIVE_ID` and `MODARCHIVE_UPLOADED` (YYYY-MM-DD). A module played is kept as `<cache>/modarchive/<year uploaded>/<file>` ("Unknown Year" without a day; "name (2).xm" for a name taken, `freeName`), its .m2c in that folder's m2c; the id there ties an entry to its page (`moduleIdOf`, a table by path read once, `known`), for Open Song in Browser. The modules past 256 MB go, oldest first, unless in a playlist (`prune`, a module and its .m2c at a time). Play on: one fetched and played at the end of the Default playlist at once; while a song plays the next is fetched ahead (`ready`), added 10 s before the end of the last entry (`modArcLast`: a module from the archive, last in the Default playlist, nothing queued) for the playlist to go on to it, or played as Next is pressed there (`want` while it's still coming). A failed fetch is retried after 5 s, 10 s... and Play turns off after 5 in a row. A modarchive.org link dropped (`modArcTakeLinks`, `linkModuleId`): one naming a module (`moduleid=`, `request=view_by_moduleid` or `view_player` with `query=`, `module.php?<id>`) has it fetched (`fetchModule`: its player page for the name, `pick`) and played, Play turned on to go on at random after it; any other (the site itself) turns Play on, or plays the next random song at once when it's on. Play is remembered as last turned on or off (`Config.modArcRadio`, not when the plugin is turned off): left on, a song of it playing again from the Default playlist (Play after a restart, or picked there) turns it back on (`modArcTick`), the next one fetched ahead, none played at once. A module fetched ahead waits in `<cache>/modarchive-ahead/` (the pages are read there too) and moves to its year's folder, its .m2c with it, as it goes in a playlist (`settle`, in `modArcAdd`), so `<cache>/modarchive` holds only songs played. Older versions kept each in a folder named by its id, no id in its .m2c (`oldKept`): with the plugin on, those move (`modArcMigrate`: one page read a second apart, `InfoJob`; `migrate`), the playlists' and the queue's entries following (`modArcMoved`, playlists.json saved every 20 and at the end); the song playing waits for another to play, one fetched ahead in no playlist goes, and 3 pages failing in a row leave the rest for the next run. Keep Played Songs in a Library makes the ModArchive library (an audio library of that folder alone, `modArcLibrary`; unticked, it's removed, the songs left in the cache): each song settling walks it again (`LibIndex.walkAgain`), and while it's there `prune` leaves the played songs alone (staged ones still go). Analyze and Apply ReplayGain (Run > ModArchive Music, `Config.modArcReplayGain`): each song fetched (`modArcMeasures`: none in its .m2c yet; modules keep no tags) waits in `measuring` while Analyze and Apply as Track runs on it (`modArcMeasure`, `saveReplayGain` quiet: no OSD of its own), after any analysis of the user's, as the analysis has one worker; then it's the one fetched ahead, or a dropped link's plays. Play turned off drops those waiting. Script command `plugdump`; kit `tmp/modarch/` (`kw.sh` nested KWin, `run.sh`; `fakebin/xdg-open` prints the page instead of opening a browser, `run2.sh` with `FAKE=failbin` makes curl fail).
 - Commands window New (`CmdDialog.duplicate`): starts a new command line as a copy of the one shown, unsaved edits included, titled "<title> (copy)" (numbered when taken), the title focused and selected; Delete stays off until it is saved.
 - Open in a new player (`CmdPart.play`, path cards; Commands window and the Run window's checkbox under a path row): once the run succeeds, the files those cards name that exist play in a player of their own (`libPlayNew`). The Run window's choice is kept in runvalues.json (`RunValue.play`) while the card's own setting stays what it was then (`playDefault`); values kept before there was a choice (`hasPlay` false) use the card's.
 - Join videos presets (the text is `tmp/join/join.txt` and `fast.txt`; `tmp/join/genpresets.py` writes them into `assets/presets/commandlines.json`, `tmp/join/composetest` checks `compose` gives them back): Join videos re-encodes (x264 CRF 18, AAC 192k, MP4 with faststart). The first file with a picture sets the size (shown size: pixel aspect and rotation applied, even) and frame rate (`avg_frame_rate`, else `r_frame_rate`, else 30; at most 240). Each file becomes one segment exactly its container's duration long: the picture fitted inside (bars around), at that rate, its last frame repeated and cut to the whole frames that fit (`tpad`, `trim=end_frame`: `trim=duration` keeps a frame starting before the end, and `concat` stretches a segment to its longest stream, so chapters drifted ~30 ms per file); the sound at 48 kHz stereo, padded with silence and cut to the duration. A file without a picture is black (cover art doesn't count: stream `V`), without sound silent; with no sound in any file there's no sound track. Each file is a chapter named after it (an ffmetadata input, `=;#\` escaped; `-map_metadata` takes that input, as `-1` would drop the chapter titles); a last `fps` keeps the output at a constant rate. A file whose length can't be read stops the run (`color` and `anullsrc` would never end), as does an output that is one of the files (`-ef`). Checked sample-exact: each source's tone starts at its chapter mark (`tmp/join/check.py`), 40 files too. The fast preset joins with the concat demuxer and `-c copy` into MKV, refused unless every file's streams match the first's (codec, profile, size, pixel format, rate, channels); each AAC file's priming adds ~21 ms. Kits: `tmp/join/` (`run.sh OUT FILE...` runs a preset's text, `media/` mixed sizes, rates, rotation, pixel aspect, 5.1, no sound, no picture), `tmp/joinui/` (`kw.sh`, `run.sh BIN NAME STEPS`, `t5.sh BIN`: real clicks, drags and keys on the list through libei).
@@ -1291,7 +1343,7 @@ it held, to commit.
 | `src/modstream.nim` | A module played through libopenmpt as a WAV stream mpv reads, for pitch shift and unstretched samples |
 | `src/midistream.nim`, `src/fluidsynth.nim` | MIDI files played through FluidSynth as a WAV stream mpv reads; the SoundFont lookup |
 | `src/wsaud.nim` | Westwood .aud: IMA ADPCM decoded from the start into a WAV stream mpv reads (seeks at full loudness), true lengths |
-| `src/vgm.nim`, `src/vgmexts.nim` | Game audio through vgmstream (built in): a WAV stream mpv reads, looped and faded; songs of a bank as entries; its extensions |
+| `src/vgm.nim`, `src/vgmexts.nim` | Game audio through vgmstream (built in, the Game Audio plugin): a WAV stream mpv reads, looped and faded; songs of a bank as entries; its extensions and whether the plugin is on |
 | `src/rgscan.nim` | ReplayGain measured (ffmpeg decoding, BS.1770 loudness on a thread) and written to the selected files' tags |
 | `src/tagedit.nim` | Tags read and written through TagLib's C bindings (loaded at run time) |
 | `src/cue.nim` | Cue sheets: parsed, their audio file found, tracks as playlist entries played through EDL |
@@ -1317,7 +1369,7 @@ it held, to commit.
 | `src/instance.nim`, `src/peers.nim`, `src/ipc.nim` | Single-instance hand-over, Synchronize links, local sockets |
 | `src/syncdlg.nim` | Synchronize ▸ Properties window (masters, slaves, offset, looping) |
 | `src/plugins.nim` | The plugins' list, whether each is on (config `plugins`), and the View ▸ Plugins... window |
-| `src/modarchive.nim` | ModArchive Music's side of the web: a random module found and downloaded from modarchive.org into the cache, unzipped on a thread |
+| `src/modarchive.nim` | ModArchive Music's side of the web: a random module found and downloaded from modarchive.org into the cache by year uploaded, its page's tags in its .m2c, unzipped on a thread |
 | `src/mediactl*.nim` | Task bar media controls (MPRIS / Windows thumbnail toolbar) |
 | `src/globalkeys.nim` | Global keys (portal GlobalShortcuts / XGrabKey / RegisterHotKey) |
 | `src/ui.nim` | Widget helpers on top of Silky's drawing primitives |
@@ -1354,7 +1406,7 @@ it held, to commit.
 - `MMP_SCRIPT` drives the UI for automated checks, e.g.
   `MMP_SCRIPT="1:open ~/v.mkv;3:menu 1;3.5:shot /tmp/view.png;4:quit"`.
   Commands: `open`, `menu <bar> [sub...]`, `ctx x y [seek]`, `frame 0|1` (a frame step, 1 forward), `close`, `mouse x y|off`,
-  `overlay <name>`, `optpage <page>`, `focus <field id>`, `type <text>`, `action Menu/Sub/Item`, `fs 0|1`, `seek t`, `pause`,
+  `overlay <name>`, `optpage <page>`, `optfind <text>` (the Options search), `focus <field id>`, `type <text>`, `action Menu/Sub/Item`, `fs 0|1`, `seek t`, `pause`,
   `size w h`, `set prop value`, `dump props...`, `shot file.png`, `stall ms`, `quit`.
   `shot` also writes each open menu popup as `file-menuN.png`. `stall` blocks the main thread
   like one slow frame: real keys pressed meanwhile all reach the next frame together.

@@ -9,7 +9,7 @@
 
 import std/tables
 import silky, vmath, bumpy
-import ui, theme, config
+import ui, theme, config, assoc
 
 type
   PluginInfo* = object
@@ -18,6 +18,7 @@ type
     description*: string
     adds*: string         ## where it shows itself
     onByDefault*: bool
+    types*: PluginTypes   ## the file types it adds to Options > Formats (assoc)
 
   PluginsDialog* = ref object
     changed*: int         ## with paToggle: the plugin turned on or off (index into Plugins)
@@ -26,14 +27,31 @@ type
     paNone, paToggle, paClose
 
 const
+  AssocGameAudioExtensions = [
+    ## The common game audio types: Options > Formats offers them without
+    ## Show all types on Windows (the desktop's MIME database has none of them).
+    "adx", "hca", "brstm", "bcstm", "bfstm", "bwav", "dsp", "at3", "at9", "fsb", "wem",
+    "xwb", "awb", "acb", "xma", "msf", "vag", "ads", "nus3audio", "lopus", "txtp"]
+
+static:
+  for e in AssocGameAudioExtensions: doAssert e in GameAudioExtensions, e
+
+const
   Plugins* = [
     PluginInfo(id: "modarchive", name: "ModArchive Music",
       description: "Plays music modules from modarchive.org at random, one after another, " &
         "in the Default playlist.",
       adds: "Run > ModArchive Music; Open Song in Browser on the video's and the playlist's menus",
-      onByDefault: true)]
-  PluginsSize* = ivec2(560, 240)
+      onByDefault: true),
+    PluginInfo(id: "gameaudio", name: "Game Audio",
+      description: "Plays game music through vgmstream (ADX, HCA, BRSTM, FSB, Wwise, XMA " &
+        "and hundreds more), looped as games play it.",
+      adds: "Options > Game Audio; game audio files to Open File, folders, the Library and " &
+        "Options > Formats; a playlist entry per song in a bank",
+      onByDefault: true,
+      types: PluginTypes(all: @GameAudioExtensions, usual: @AssocGameAudioExtensions))]
   CardH = 128'f32  ## a plugin's card and the gap under it
+  PluginsSize* = ivec2(560, int32(40 + Plugins.len.float32 * CardH + 72))
 
 proc pluginOn*(c: Config, id: string): bool =
   if id in c.plugins: return c.plugins[id]
@@ -42,6 +60,13 @@ proc pluginOn*(c: Config, id: string): bool =
 
 proc setPluginOn*(c: var Config, id: string, on: bool) =
   c.plugins[id] = on
+
+proc followPlugins*(c: Config) =
+  ## Hands each plugin's file types to Options > Formats (assoc), with
+  ## whether it's on: as the player starts and as one is turned on or off.
+  var types: seq[tuple[name: string, types: PluginTypes, on: bool]]
+  for p in Plugins: types.add (p.name, p.types, c.pluginOn(p.id))
+  setPluginTypes(types)
 
 proc draw*(d: PluginsDialog, ui: Ui, r: Rect, cfg: Config): PluginsAction =
   let w = ui.window

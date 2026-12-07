@@ -46,6 +46,8 @@ type
                                   ## for this playlist"); empty: the config's
     columnWidths*: Table[string, float]  ## and their widths resized by hand
     columnOrder*: seq[PlaylistField]  ## every column, hidden ones too, as the header's menu lists them
+    ownGroups*: bool              ## "Override groups for this playlist": groups shows or hides
+    groups*: bool                 ## its groups, not the config's playlistGroups
 
   SavedPlaylist* = object
     id*: int
@@ -58,6 +60,7 @@ type
     columns*: seq[PlaylistField]  ## its own columns; empty: the config's
     columnWidths*: Table[string, float]
     columnOrder*: seq[PlaylistField]
+    ownGroups*, groups*: bool     ## its own Show groups, when ownGroups
 
   PlaylistStore* = object
     playlists*: seq[SavedPlaylist]
@@ -84,11 +87,13 @@ proc toTab*(s: SavedPlaylist): PlaylistTab =
   result.entries = s.entries
   result.selected = if s.selected in 0 ..< s.entries.len: s.selected else: -1
   (result.columns, result.columnWidths, result.columnOrder) = (s.columns, s.columnWidths, s.columnOrder)
+  (result.ownGroups, result.groups) = (s.ownGroups, s.groups)
 
 proc toSaved*(t: PlaylistTab, entries: seq[string], index, selected: int): SavedPlaylist =
   SavedPlaylist(id: t.id, name: t.name, scratch: t.scratch, entries: entries,
     index: index, selected: selected, file: t.file, columns: t.columns,
-    columnWidths: t.columnWidths, columnOrder: t.columnOrder)
+    columnWidths: t.columnWidths, columnOrder: t.columnOrder, ownGroups: t.ownGroups,
+    groups: t.groups)
 
 proc trimUndo*(steps: var seq[UndoStep]) =
   ## Oldest first out, past the limits.

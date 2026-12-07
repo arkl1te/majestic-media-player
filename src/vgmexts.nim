@@ -5,6 +5,21 @@
 ## formats has (tracker modules: ams, dbm, imf, med, nst, stm, stx; .aud,
 ## Westwood's; .idx, VobSub subtitles; asf, ogv: VgmOthersExtensions) and
 ## VgmVideoExtensions.
+##
+## Game audio is a plugin (plugins.nim, id "gameaudio"): `gameAudioOn` says
+## whether it's turned on. Off, the player leaves these files to FFmpeg and
+## gathers none of them (vgm.isVgmPath, config.mediaExtensions).
+
+import std/atomics
+
+var gameAudioOff: Atomic[bool]  ## read from any thread (the probers too); on until set
+
+proc gameAudioOn*(): bool =
+  ## Whether the Game Audio plugin is on (View > Plugins...).
+  not gameAudioOff.load(moRelaxed)
+
+proc setGameAudioOn*(on: bool) =
+  gameAudioOff.store(not on, moRelaxed)
 
 const VgmOthersExtensions* = [
   ## vgmstream's, but another of the player's formats.

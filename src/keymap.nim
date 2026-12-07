@@ -176,7 +176,7 @@ const
     (kgNavigate, "Next file", "Next File", "Page Down|Media Next"),
     (kgNavigate, "Previous file", "Previous File", "Page Up|Media Previous"),
     (kgNavigate, "Add bookmark", "Add Bookmark", "Insert"),
-    (kgNavigate, "Remove bookmark here or selected playlist item", "Remove Bookmark Or Playlist Item", "Delete"),
+    (kgNavigate, "Remove bookmark here or selected playlist item (in the Library: delete the selected files)", "Remove Bookmark Or Playlist Item", "Delete"),
     (kgSubtitles, "Align top left", "Align Top Left", "Shift+Numpad 7"),
     (kgSubtitles, "Align top", "Align Top", "Shift+Numpad 8"),
     (kgSubtitles, "Align top right", "Align Top Right", "Shift+Numpad 9"),

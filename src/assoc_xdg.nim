@@ -135,13 +135,14 @@ proc updateRegistration*() =
   ## Nothing to bring up to date: the .desktop entry already takes many files.
   discard
 
-proc loadAssocItems*(all = false): seq[AssocItem] =
+proc loadAssocItems*(all = false, builtIn = false): seq[AssocItem] =
   ## `all`: every type the player opens (Show all types), not only the usual,
   ## those the MIME database lacks given the player's own; without it, those
-  ## are left out (nothing to associate).
+  ## are left out (nothing to associate). A type of a plugin turned off only
+  ## while it opens here. `builtIn`: no plugin's types (assocExtensions).
   let mimes = extensionMimes()
   let lines = readLines(mimeappsPath())
-  for (ext, video, extra) in assocExtensions(all):
+  for (ext, video, extra, keptBy) in assocExtensions(all, builtIn):
     var m = mimes.getOrDefault(ext)
     # *.mod is also application/x-object (compiled objects): only the
     # music types, so associating a module doesn't take .o files along.
@@ -149,14 +150,17 @@ proc loadAssocItems*(all = false): seq[AssocItem] =
     if ext in AssocTrackerExtensions: m.keepItIf(it.startsWith("audio/"))
     elif extra: m.keepItIf(it.startsWith("audio/") or it.startsWith("video/"))
     let own = m.anyIt(it.isOwnMime)
-    var it = AssocItem(ext: ext, mimes: m, video: video, extra: extra, own: own)
+    var it = AssocItem(ext: ext, mimes: m, video: video, extra: extra, own: own, keptBy: keptBy)
     if m.len == 0:
-      if not all: continue
+      # A plugin's turned off: without a MIME type, its own isn't there,
+      # so it doesn't open here.
+      if not all or keptBy.len > 0: continue
       (it.mimes, it.own) = (@[ownMime(ext, video)], true)
     it.current = true
     for m in it.mimes:
       let d = lines.entries(DefaultSection, m)
       if d.len == 0 or d[0] != DesktopId: it.current = false
+    if keptBy.len > 0 and not it.current: continue
     it.checked = it.current
     result.add it
   result.sort(proc (x, y: AssocItem): int = cmp(x.ext, y.ext))

@@ -39,8 +39,9 @@ proc kindOf(ext: string): string =
 
 proc open*(d: TypesDialog, library: int, name: string, exts: seq[string],
            mimes: Table[string, seq[string]]) =
-  ## Starts the list over: every type the player knows, and the library's
-  ## own (checked); MIME types from the system where it knows them.
+  ## Starts the list over: every type the player knows (game audio's while
+  ## its plugin is on), and the library's own (checked); MIME types from the
+  ## system where it knows them.
   d.library = library
   d.name = name
   d.items = @[]
@@ -50,7 +51,7 @@ proc open*(d: TypesDialog, library: int, name: string, exts: seq[string],
   d.scroll = 0
   d.cursor = 0
   var all: seq[string]
-  for e in @VideoExtensions & @AudioExtensions & @TrackerExtensions & @MidiExtensions & GameAudioExtensions &
+  for e in @VideoExtensions & @AudioExtensions & @TrackerExtensions & @MidiExtensions & gameAudioExtensions() &
            @ImageExtensions & @["cue"]:
     if e notin all: all.add e
   for e in exts:

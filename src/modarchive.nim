@@ -15,28 +15,56 @@
 ## The site turns away (403) a User-Agent that says it's a browser; curl's
 ## own goes through.
 ##
-## A module is kept as <cache>/modarchive/<id>/<file name>: the folder's name
-## is what ties a playlist entry back to its page on the site (moduleIdOf).
+## A module's page (index.php?request=view_by_moduleid&query=<id>) has what
+## the archive knows of it: its title (the <h1>), its artists (Registered
+## Artist(s), members of the site; many modules have none), its genre
+## ("n/a" for none) and the day it was uploaded ("downloaded N times since
+## Fri 15th Nov 2002"). They go in the module's .m2c (m2c), with the id
+## (IdField) and that day (UploadedField), as it's fetched.
+##
+## A module played is kept as <cache>/modarchive/<year uploaded>/<file
+## name> ("name (2).xm" should that name be taken), its .m2c in the folder's
+## m2c: the id in it is what ties a playlist entry back to its page on the
+## site (moduleIdOf). One fetched ahead waits in <cache>/modarchive-ahead/
+## until it goes in a playlist to play (settle): the kept folder holds only
+## songs played, which the ModArchive library lists. Older versions kept
+## each in a folder named by its id (<cache>/modarchive/<id>/<file name>,
+## no id in its .m2c): those move to the folders of years as their pages
+## are read (oldKept, migrate).
 
-import std/[os, osproc, strutils, algorithm, sets, times, uri]
+import std/[os, osproc, strutils, strformat, sequtils, algorithm, sets, tables, times, uri]
+from std/unicode import Rune, `$`
 import zippy/ziparchives
+import m2c
 
 const
   Site* = "https://modarchive.org/"
   RandomPage = Site & "index.php?request=view_player&query=random"
   PlayerZip = Site & "jsplayer.php?moduleid="
   RawDownload = "https://api.modarchive.org/downloads.php?moduleid="
+  ModulePage = Site & "index.php?request=view_by_moduleid&query="
+  IdField* = "MODARCHIVE_ID"              ## the module's id in the archive, in its .m2c
+  UploadedField* = "MODARCHIVE_UPLOADED"  ## the day it was uploaded there, YYYY-MM-DD
+  UnknownYear = "Unknown Year"            ## the folder of those whose page gave no day
   KeptBytes* = 256 * 1024 * 1024  ## the cache's modules, at most (prune)
 
 type
   Module* = object
     id*: int           ## the archive's; 0 for none
     file*: string      ## its file name, as the archive has it
-    title*: string     ## the song's title, as the player page shows it
+    title*: string     ## the song's title, as the archive has it
     path*: string      ## where it's kept
+
+  ModuleInfo* = object
+    ## What the module's page says of it.
+    found*: bool       ## the page was the module's
+    title*, genre*: string
+    artists*: seq[string]
+    uploaded*: string  ## YYYY-MM-DD, "" when the page doesn't say
 
   Stage = enum
     stPage,            ## the random player page
+    stInfo,            ## the module's page
     stZip,             ## jsplayer.php, as the online player downloads it
     stRaw,             ## downloads.php, when that failed
     stUnzip            ## the zip read on the worker thread
@@ -45,7 +73,8 @@ type
     ## A random module being found and downloaded (poll).
     stage: Stage
     p: Process         ## the curl running, nil when none
-    page: string       ## where the player page goes
+    page: string       ## where the player page (then the module's) goes
+    info: ModuleInfo
     module*: Module
     error*: string     ## why it failed, once finished
     done*: bool
@@ -54,16 +83,91 @@ type
 proc cacheRoot*(): string =
   getCacheDir("majestic-media-player") / "modarchive"
 
+proc aheadRoot*(): string =
+  ## Where modules fetched ahead wait until they play (settle).
+  getCacheDir("majestic-media-player") / "modarchive-ahead"
+
+# --- which module a file is ------------------------------------------------------
+# Every module kept, by path, its id read from its .m2c once (or, kept as
+# older versions did, from its folder's name): moduleIdOf is asked of every
+# playlist entry.
+
+var known: Table[string, int]  ## path -> id
+var knownRead = false
+
+proc isOldDir(dir: string): bool =
+  ## A folder as older versions made them: the module's id for a name.
+  let n = dir.extractFilename
+  n.len in 1 .. 9 and n.allCharsInSet(Digits)
+
+proc sideId(path: string): int =
+  ## The id in the module's .m2c, else 0.
+  let vs = readSide(path).tags.getOrDefault(IdField)
+  if vs.len > 0:
+    try: result = max(0, parseInt(vs[0].strip)) except ValueError: discard
+
+proc idOnDisk(path: string): int =
+  result = sideId(path)
+  if result == 0 and path.parentDir.isOldDir:
+    try: result = parseInt(path.parentDir.extractFilename) except ValueError: discard
+
+proc modulesIn(dir: string): seq[string] =
+  ## The modules a folder of the cache holds (not their .m2c, nor a download
+  ## under way).
+  for kind, f in walkDir(dir):
+    if kind == pcFile and not f.endsWith(".part") and not f.endsWith(".unzip") and
+       not f.endsWith(".html"): result.add f
+
+proc readKnown() =
+  if knownRead: return
+  knownRead = true
+  for root in [cacheRoot(), aheadRoot()]:
+    if not dirExists(root): continue
+    if root == aheadRoot():
+      for f in modulesIn(root):
+        let id = idOnDisk(f)
+        if id > 0: known[f] = id
+    for kind, dir in walkDir(root):
+      if kind != pcDir or dir.extractFilename == SideDir: continue
+      for f in modulesIn(dir):
+        let id = idOnDisk(f)
+        if id > 0: known[f] = id
+
+proc inCache(path: string): bool =
+  if path.len == 0 or path.contains("://"): return false
+  let dir = path.parentDir
+  dir == aheadRoot() or dir.parentDir in [cacheRoot(), aheadRoot()]
+
 proc moduleIdOf*(path: string): int =
   ## The archive's id of a module kept in the cache, else 0.
-  if path.len == 0 or path.contains("://"): return 0
-  let dir = path.parentDir
-  if dir.parentDir != cacheRoot(): return 0
-  try: max(0, parseInt(dir.extractFilename)) except ValueError: 0
+  if not path.inCache: return 0
+  readKnown()
+  result = known.getOrDefault(path)
+  if result == 0 and fileExists(path):  # come since (another player's)
+    result = idOnDisk(path)
+    if result > 0: known[path] = result
+
+proc keptAt(id: int): string =
+  ## Where module `id` is kept (played, or fetched ahead), "" when it isn't.
+  readKnown()
+  for path, i in known:
+    if i == id and fileExists(path) and getFileSize(path) > 0:
+      if path.parentDir.parentDir == cacheRoot(): return path
+      result = path
+
+proc oldKept*(): seq[tuple[id: int, path: string]] =
+  ## The modules kept as older versions kept them (in a folder named by the
+  ## id, no id in their .m2c), played and fetched ahead.
+  for root in [cacheRoot(), aheadRoot()]:
+    if not dirExists(root): continue
+    for kind, dir in walkDir(root):
+      if kind != pcDir or not dir.isOldDir: continue
+      for f in modulesIn(dir):
+        if sideId(f) == 0: result.add (parseInt(dir.extractFilename), f)
 
 proc pageUrl*(id: int): string =
   ## The module's page on the site.
-  Site & "index.php?request=view_by_moduleid&query=" & $id
+  ModulePage & $id
 
 proc running*(j: FetchJob): bool = j != nil and not j.done
 
@@ -105,8 +209,22 @@ proc requestUnzip(zip, dest: string) =
 # --- the page ----------------------------------------------------------------
 
 proc unescapeHtml(s: string): string =
+  var s = s
+  # Numbered ones (&#233;, &#x263a;) as the characters.
+  var i = s.find("&#")
+  while i >= 0:
+    let j = s.find(';', i)
+    if j < 0 or j - i > 10: break
+    let hex = j > i + 2 and s[i + 2] in {'x', 'X'}
+    let n = try: (if hex: parseHexInt(s[i + 3 ..< j]) else: parseInt(s[i + 2 ..< j]))
+            except ValueError: -1
+    if n in 32 .. 0x10FFFF:
+      let r = $Rune(n)
+      s = s[0 ..< i] & r & s[j + 1 .. ^1]
+      i = s.find("&#", i + r.len)
+    else: i = s.find("&#", j)
   s.multiReplace(("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
-    ("&#039;", "'"), ("&#39;", "'"), ("&nbsp;", " "))
+    ("&nbsp;", " "))
 
 proc between(s, before, after: string): string =
   let i = s.find(before)
@@ -136,28 +254,135 @@ proc parsePlayerPage*(html: string): Module =
   if result.file.len == 0: result.file = $result.id & ".mod"
   result.title = unescapeHtml(html.between("<h1>Playing ", " / <span")).strip
 
+const Months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+proc parseModulePage*(html: string, id: int): ModuleInfo =
+  ## What module `id`'s page says of it; found false when it isn't its page.
+  if ("Mod Archive ID: " & $id & "<") notin html: return
+  result.found = true
+  result.title = unescapeHtml(html.between("<h1>", "<span class=\"module-sub-header\">")).strip
+  let genre = unescapeHtml(html.between("<li class=\"stats\">Genre: ", "</li>")).strip
+  if genre.len > 0 and genre.toLowerAscii != "n/a": result.genre = genre
+  # Registered Artist(s): a link to each one's member page, up to the list's end.
+  let at = html.find("Registered Artist(s):")
+  if at >= 0:
+    var stop = html.find("</ul>", at)
+    if stop < 0: stop = html.len
+    var k = at
+    while true:
+      k = html.find("href=\"member.php?", k)
+      if k < 0 or k >= stop: break
+      let a = html.find('>', k)
+      let b = if a < 0: -1 else: html.find("</a>", a)
+      if b < 0 or b > stop: break
+      let name = unescapeHtml(html[a + 1 ..< b]).strip
+      if name.len > 0 and name notin result.artists: result.artists.add name
+      k = b
+  # "downloaded N times since Fri 15th Nov 2002 :D"
+  let since = html.between("times since ", "<").splitWhitespace
+  if since.len >= 4:
+    let day = try: parseInt(since[1].strip(leading = false, chars = Letters)) except ValueError: 0
+    let month = Months.find(since[2].toLowerAscii[0 ..< min(3, since[2].len)]) + 1
+    let year = try: parseInt(since[3]) except ValueError: 0
+    if day in 1 .. 31 and month > 0 and year in 1970 .. 2999:
+      result.uploaded = &"{year:04}-{month:02}-{day:02}"
+
+# --- keeping -----------------------------------------------------------------------
+
+proc keepInfo(path: string, id: int, info: ModuleInfo) =
+  ## The module's id and what its page says, into its .m2c; a field there
+  ## already (edited in Properties, or cleared) stays as it is.
+  let side = readSide(path)
+  var tags = side.tags
+  template put(k: string, vs: seq[string]) =
+    if vs.len > 0 and k notin tags and k notin side.cleared: tags[k] = vs
+  tags[IdField] = @[$id]
+  if info.uploaded.len > 0: tags[UploadedField] = @[info.uploaded]
+  if info.title.len > 0: put("TITLE", @[info.title])
+  put("ARTIST", info.artists)
+  if info.genre.len > 0: put("GENRE", @[info.genre])
+  discard writeSide(path, tags, side.cleared)
+  known[path] = id
+
+proc freeName(dir, file: string): string =
+  ## Where `file` goes in dir: "name (2).ext"... should its name be taken.
+  let (_, stem, ext) = file.splitFile
+  result = dir / file
+  var n = 2
+  while fileExists(result) or fileExists(result & ".part") or fileExists(result & ".unzip") or
+        fileExists(result.sidePath):
+    result = dir / (stem & " (" & $n & ")" & ext)
+    inc n
+
+proc dropEmpty(dir: string) =
+  ## A folder of the cache with no module left goes (its m2c folder, a
+  ## download left over).
+  if dir in [cacheRoot(), aheadRoot()] or not dirExists(dir): return
+  if modulesIn(dir).len == 0:
+    try: removeDir(dir) except OSError: discard
+
+proc yearOf(path: string): string =
+  ## The folder of the module's year, as its .m2c has the day it was uploaded.
+  let vs = readSide(path).tags.getOrDefault(UploadedField)
+  if vs.len > 0 and vs[0].len >= 4 and vs[0][0 ..< 4].allCharsInSet(Digits): vs[0][0 ..< 4]
+  else: UnknownYear
+
+proc moveKept(path, dir: string): string =
+  ## The module moved into dir (its .m2c with it), under a free name: its new
+  ## path, or path should it not move.
+  let dest = freeName(dir, path.extractFilename)
+  try:
+    createDir(dir)
+    moveFile(path, dest)
+  except OSError: return path
+  let side = path.sidePath
+  if fileExists(side):
+    try:
+      createDir(dest.sidePath.parentDir)
+      moveFile(side, dest.sidePath)
+    except OSError: discard
+  let id = if path in known: known[path] else: sideId(dest)
+  known.del path
+  if id > 0: known[dest] = id
+  dest
+
+proc forget*(path: string) =
+  ## A module kept goes, its .m2c with it.
+  known.del path
+  discard tryRemoveFile(path)
+  discard tryRemoveFile(path.sidePath)
+  let side = path.sidePath.parentDir
+  try:
+    if dirExists(side) and toSeq(walkDir(side)).len == 0: removeDir(side)
+  except OSError: discard
+  dropEmpty(path.parentDir)
+
 # --- fetching ------------------------------------------------------------------
 
-proc curl(j: FetchJob, url, dest: string) =
+proc startCurl(url, dest: string): Process =
+  ## curl downloading url into dest; nil when it can't be run.
   try:
     createDir(dest.parentDir)
-    j.p = startProcess("curl", args = ["-fsSL", "--max-time", "60", "-o", dest, url],
+    startProcess("curl", args = ["-fsSL", "--max-time", "60", "-o", dest, url],
       options = {poUsePath, poStdErrToStdOut, poDaemon})
-  except OSError:
-    j.p = nil
+  except OSError: nil
+
+proc curl(j: FetchJob, url, dest: string) =
+  j.p = startCurl(url, dest)
+  if j.p == nil:
     j.error = "curl couldn't be run"
     j.done = true
 
 proc fetchRandom*(): FetchJob =
   ## Finds a random module and downloads it (poll).
   result = FetchJob(stage: stPage,
-    page: cacheRoot() / "random-" & $getCurrentProcessId() & ".html")
+    page: aheadRoot() / "random-" & $getCurrentProcessId() & ".html")
   result.curl(RandomPage, result.page)
 
 proc fetchModule*(id: int): FetchJob =
   ## Downloads module `id` (poll), its name read from its player page.
   result = FetchJob(stage: stPage,
-    page: cacheRoot() / "page-" & $getCurrentProcessId() & "-" & $id & ".html")
+    page: aheadRoot() / "page-" & $getCurrentProcessId() & "-" & $id & ".html")
   result.curl(Site & "index.php?request=view_player&query=" & $id, result.page)
 
 proc linkModuleId*(link: string): int =
@@ -191,6 +416,11 @@ proc finish(j: FetchJob, error = "") =
   j.done = true
   if error.len > 0: discard tryRemoveFile(j.partFile)
 
+proc placed(j: FetchJob) =
+  ## The module downloaded: its id and its page's word on it go in its .m2c.
+  keepInfo(j.module.path, j.module.id, j.info)
+  j.finish()
+
 proc poll*(j: FetchJob): bool =
   ## True once, when it has finished: the module downloaded (module.path),
   ## or failed (error).
@@ -212,7 +442,7 @@ proc poll*(j: FetchJob): bool =
     elif getFileSize(j.module.path) == 0:
       discard tryRemoveFile(j.module.path)
       j.finish("the module came empty")
-    else: j.finish()
+    else: j.placed()
     j.reported = true
     return true
   if j.p == nil or j.p.running: return false
@@ -220,25 +450,37 @@ proc poll*(j: FetchJob): bool =
   j.p.close()
   j.p = nil
   case j.stage
-  of stPage:
+  of stPage, stInfo:
     var html = ""
     if code == 0:
       try: html = readFile(j.page) except IOError: discard
     discard tryRemoveFile(j.page)
     if code != 0:
       j.finish("couldn't reach modarchive.org (curl exit " & $code & ")")
-      return true
-    let m = parsePlayerPage(html)
-    if m.id == 0:
-      j.finish("modarchive.org's random page named no module")
-      return true
-    j.module = m
-    j.module.path = cacheRoot() / $m.id / m.file
-    if fileExists(j.module.path) and getFileSize(j.module.path) > 0:
-      j.finish()  # fetched before
-      return true
-    j.stage = stZip
-    j.curl(PlayerZip & $m.id, j.partFile)
+    elif j.stage == stPage:
+      let m = parsePlayerPage(html)
+      if m.id == 0:
+        j.finish("modarchive.org's random page named no module")
+        return true
+      j.module = m
+      # Played before, or fetched ahead before: where it's kept.
+      let kept = keptAt(m.id)
+      if kept.len > 0:
+        j.module.path = kept
+        let title = readSide(kept).tags.getOrDefault("TITLE")
+        if title.len > 0: j.module.title = title[0]
+        j.finish()
+        return true
+      j.stage = stInfo
+      j.page = aheadRoot() / "info-" & $getCurrentProcessId() & "-" & $m.id & ".html"
+      j.curl(ModulePage & $m.id, j.page)
+    else:
+      # Its page read (a page that isn't its own leaves it without): the module.
+      j.info = parseModulePage(html, j.module.id)
+      if j.info.title.len > 0: j.module.title = j.info.title
+      j.module.path = freeName(aheadRoot(), j.module.file)
+      j.stage = stZip
+      j.curl(PlayerZip & $j.module.id, j.partFile)
   of stZip, stRaw:
     var head = ""
     if code == 0:
@@ -260,7 +502,7 @@ proc poll*(j: FetchJob): bool =
     else:
       try:
         moveFile(j.partFile, j.module.path)
-        j.finish()
+        j.placed()
       except OSError as e:
         j.finish("couldn't keep it: " & e.msg)
   of stUnzip: discard
@@ -274,34 +516,95 @@ proc cancel*(j: FetchJob) =
     try: j.p.terminate(); j.p.close()
     except OSError: discard
   j.p = nil
-  if j.stage == stPage: discard tryRemoveFile(j.page)
+  if j.stage in {stPage, stInfo}: discard tryRemoveFile(j.page)
   elif j.stage != stUnzip: discard tryRemoveFile(j.partFile)
   j.done = true
   j.error = "cancelled"
 
-proc prune*(keep: HashSet[string], limit = KeptBytes) =
-  ## The modules kept beyond `limit` bytes go, the oldest first, but for
-  ## those in `keep` (in a playlist).
-  let root = cacheRoot()
-  if not dirExists(root): return
-  var dirs: seq[tuple[at: Time, dir: string, size: int64, kept: bool]]
-  var total = 0'i64
-  for kind, dir in walkDir(root):
-    if kind != pcDir: continue
-    var size = 0'i64
-    var kept = false
-    for f in walkFiles(dir / "*"):
-      size += getFileSize(f)
-      if f in keep: kept = true
-    total += size
-    let at = try: getLastModificationTime(dir) except OSError: Time()
-    dirs.add (at, dir, size, kept)
-  if total <= limit: return
-  dirs.sort(proc (x, y: auto): int = cmp(x.at, y.at))
-  for d in dirs:
-    if total <= limit: break
-    if d.kept: continue
-    try:
-      removeDir(d.dir)
-      total -= d.size
+proc settle*(m: var Module) =
+  ## A module fetched ahead, about to play, goes where played ones are kept:
+  ## the folder of the year it was uploaded (its .m2c with it). Should it
+  ## not move, it plays from where it is.
+  if m.id == 0 or m.path.parentDir != aheadRoot(): return
+  m.path = moveKept(m.path, cacheRoot() / yearOf(m.path))
+
+# --- moving the modules older versions kept ------------------------------------------
+
+type
+  InfoJob* = ref object
+    ## A kept module's page being read (poll), for migrate.
+    id*: int
+    path*: string      ## the module
+    info*: ModuleInfo
+    p: Process
+    page: string
+    failed*: bool      ## the page couldn't be had
+    reported: bool
+
+proc fetchInfo*(id: int, path: string): InfoJob =
+  ## Reads module `id`'s page (poll).
+  result = InfoJob(id: id, path: path,
+    page: aheadRoot() / "info-" & $getCurrentProcessId() & "-" & $id & ".html")
+  result.p = startCurl(ModulePage & $id, result.page)
+  result.failed = result.p == nil
+
+proc poll*(j: InfoJob): bool =
+  ## True once, when it has finished (failed, or info read).
+  if j == nil or j.reported: return false
+  if j.p != nil:
+    if j.p.running: return false
+    let code = j.p.peekExitCode
+    j.p.close()
+    j.p = nil
+    if code == 0:
+      try: j.info = parseModulePage(readFile(j.page), j.id)
+      except IOError: j.failed = true
+    else: j.failed = true
+    discard tryRemoveFile(j.page)
+  j.reported = true
+  true
+
+proc cancel*(j: InfoJob) =
+  if j == nil or j.reported: return
+  if j.p != nil:
+    try: j.p.terminate(); j.p.close()
     except OSError: discard
+    j.p = nil
+  discard tryRemoveFile(j.page)
+  j.reported = true
+
+proc migrate*(path: string, id: int, info: ModuleInfo): string =
+  ## A module kept as older versions kept it, its page read: the id and the
+  ## page's word on it go in its .m2c, and it moves to the folder of its
+  ## year (cacheRoot()'s: played, or in a playlist). Its new path.
+  let dir = path.parentDir
+  keepInfo(path, id, info)
+  result = moveKept(path, cacheRoot() / yearOf(path))
+  if result != path: dropEmpty(dir)
+
+proc prune*(keep: HashSet[string], keepPlayed: bool, limit = KeptBytes) =
+  ## The modules beyond `limit` bytes go, the oldest first, but for those in
+  ## `keep` (in a playlist, waiting to) and, keepPlayed, every one played
+  ## (the ModArchive library lists them).
+  var files: seq[tuple[at: Time, path: string, size: int64, kept: bool]]
+  var total = 0'i64
+  for root in [cacheRoot(), aheadRoot()]:
+    if not dirExists(root): continue
+    var dirs = @[root]
+    for kind, dir in walkDir(root):
+      if kind == pcDir and dir.extractFilename != SideDir: dirs.add dir
+    for dir in dirs:
+      for f in modulesIn(dir):
+        var size = try: getFileSize(f) except OSError: 0'i64
+        if fileExists(f.sidePath):
+          size += (try: getFileSize(f.sidePath) except OSError: 0'i64)
+        total += size
+        let at = try: getLastModificationTime(f) except OSError: Time()
+        files.add (at, f, size, f in keep or (keepPlayed and root == cacheRoot()))
+  if total <= limit: return
+  files.sort(proc (x, y: auto): int = cmp(x.at, y.at))
+  for f in files:
+    if total <= limit: break
+    if f.kept: continue
+    forget(f.path)
+    total -= f.size

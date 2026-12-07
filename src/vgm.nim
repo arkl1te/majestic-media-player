@@ -14,6 +14,9 @@
 ## becomes a playlist entry per song, "<file>#<n>" (`withSubsongs`), as
 ## foobar2000 lists them; `vgmFile` is the file on disk behind one.
 ##
+## It's a plugin, turned off in View > Plugins... (gameAudioOn, vgmexts):
+## then `isVgmPath` is false for every path, and all of the above with it.
+##
 ## mpv calls in from its own threads, opening a stream on one and closing
 ## it on another: a stream uses only the C heap and vgmstream. The library's
 ## probers call `probe` from theirs.
@@ -77,8 +80,10 @@ proc currentLoops(): GameLoops =
 proc extOf(path: string): string = path.splitFile.ext.toLowerAscii.strip(chars = {'.'})
 
 proc isVgmPath*(path: string): bool =
-  ## A file vgmstream may play, going by its extension (not a link).
-  not path.contains("://") and path.extOf in VgmExtensions
+  ## A file vgmstream may play, going by its extension (not a link); none
+  ## while the Game Audio plugin is off (gameAudioOn), so nothing here is
+  ## used then: such files go to FFmpeg, a subsong's entry is no entry.
+  gameAudioOn() and not path.contains("://") and path.extOf in VgmExtensions
 
 proc splitEntry*(s: string): tuple[file: string, subsong: int] =
   ## "<file>#<n>" apart, the file one vgmstream may play; ("", 0) for

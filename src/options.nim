@@ -5,7 +5,7 @@
 import std/[os, strutils, sequtils, strformat, math, tables, times, algorithm]
 import silky, vmath, bumpy, chroma, pixie
 import ui, theme, config, assoc, keymap, websave, mediainfo, screenpick, fontlist, gpumem, library
-import globalkeys
+import globalkeys, plugins
 from vgm import nil
 
 type
@@ -65,6 +65,7 @@ type
     assoc: seq[AssocItem]
     assocLoaded: bool
     assocAll: bool              ## assoc lists every type (Show all types)
+    assocBuiltIn: bool          ## assoc lists no plugin's types (Built-in only)
     search: string
     listScroll: float32
     listGrab: (float32, float32)  ## Formats list: pointer y and scroll as its thumb drag began
@@ -112,7 +113,7 @@ type
     fontHi: int                 ## the list's highlighted row, -1 when none
     fontTop: int                ## its first visible row
     fontAt: Rect                ## the Font field and its arrow, where the list hangs
-    find: string                ## the search bar above both columns; "" when not searching
+    find*: string               ## the search bar above both columns; "" when not searching
     libSel*: int                ## Libraries: the library selected
     libItem*: int               ## its folder or file selected, -1 when none
     libScroll, libItemScroll: float32
@@ -193,9 +194,13 @@ proc selectPage*(d: OptionsDialog, ui: Ui, p: OptionsPage) =
 
 # --- tree ---------------------------------------------------------------------
 
+proc shown(p: OptionsPage): bool =
+  ## Whether the page is there: Game Audio only while its plugin is on.
+  p != opGameAudio or gameAudioOn()
+
 proc visibleRows(d: OptionsDialog): seq[(OptionsPage, int)] =
   for (p, level) in Tree:
-    if level == 0 or p.parentOf in d.expanded: result.add (p, level)
+    if p.shown and (level == 0 or p.parentOf in d.expanded): result.add (p, level)
 
 proc dotsH(ui: Ui, x1, x2, y: float32) =
   var x = x1.round
@@ -220,7 +225,7 @@ proc pageChanged(p: OptionsPage, c, before: Config): bool =
     differs(showFrames) or differs(showMillis) or differs(showRemaining) or
     differs(titleFullPath) or differs(titleUseMediaTitle) or differs(uiScale)
   of opPlaylists: differs(rememberPlaylist) or differs(playlistGroups) or differs(playlistGroupPattern)
-  of opFormats: differs(assocShowAll)  # associations themselves apply at once
+  of opFormats: differs(assocShowAll) or differs(assocBuiltInOnly)  # associations apply at once
   of opPaths: differs(mkvpropedit) or differs(openDir) or differs(screenshotDir) or
     differs(screenshotNoAsk) or differs(ytdlp)
   of opKeys: differs(keys) or differs(addedKeys)
@@ -246,7 +251,7 @@ proc pageChanged(p: OptionsPage, c, before: Config): bool =
     differs(subOutlineColor) or differs(subOutlineOpacity) or differs(subOutlineSize) or
     differs(subShadowColor) or differs(subShadowOffset) or differs(subShadowOpacity) or
     differs(subSize) or differs(subSpacing) or differs(subStyleAss)
-  of opLibraries: differs(libraries)
+  of opLibraries: not sameScan(c.libraries, before.libraries) or differs(libraryAskTrash)
   of opMisc: differs(panStep) or differs(rotateStep) or differs(sizeStep)
   of opSystem: differs(loopFramesMB) or differs(renderMode)
 
@@ -555,31 +560,35 @@ proc playlistsPage(ui: Ui, c: var Config, p: var Pane) =
   ui.hint(p, "Fields like %artist%, %album%, %year%, %title%, %directoryname%; functions like $left.")
   ui.hint(p, "[...] is left out when a field in it is missing; elsewhere a missing field reads ?.")
 
-proc loadAssoc(d: OptionsDialog, all: bool) =
-  ## all: Show all types. Switching it keeps the ticks not applied yet.
+proc loadAssoc(d: OptionsDialog, c: Config) =
+  ## As Show all types and Built-in only say. Switching one keeps the ticks
+  ## not applied yet (of the types still listed).
+  let (all, builtIn) = (c.assocShowAll, c.assocBuiltInOnly)
   if not d.assocLoaded:
-    d.assoc = loadAssocItems(all)
-    (d.assocLoaded, d.assocAll) = (true, all)
+    d.assoc = loadAssocItems(all, builtIn)
+    (d.assocLoaded, d.assocAll, d.assocBuiltIn) = (true, all, builtIn)
     d.listScroll = 0
-  elif d.assocAll != all:
+  elif d.assocAll != all or d.assocBuiltIn != builtIn:
     var ticked = initTable[string, bool]()
     for it in d.assoc:
       if it.checked != it.current: ticked[it.ext] = it.checked
-    d.assoc = loadAssocItems(all)
-    d.assocAll = all
+    d.assoc = loadAssocItems(all, builtIn)
+    (d.assocAll, d.assocBuiltIn) = (all, builtIn)
     for i, it in d.assoc:
       if it.ext in ticked: d.assoc.setChecked(i, ticked[it.ext])
     d.listScroll = 0
 
 proc mimeText(it: AssocItem): string =
   ## The Formats list's MIME column.
-  if it.mimes.len == 0: "not in the MIME database"
-  elif it.own: it.mimes.join(", ") & " (Majestic's own)"
-  else: it.mimes.join(", ")
+  result =
+    if it.mimes.len == 0: "not in the MIME database"
+    elif it.own: it.mimes.join(", ") & " (Majestic's own)"
+    else: it.mimes.join(", ")
+  if it.keptBy.len > 0: result.add " (" & it.keptBy & " is off)"
 
 proc formatsResults(d: OptionsDialog, ui: Ui, c: Config, p: var Pane) =
   ## Formats while searching: the matching formats; a click shows it in the list.
-  d.loadAssoc(c.assocShowAll)
+  d.loadAssoc(c)
   ui.group(p, "File association")
   for it in d.assoc:
     let kind = if it.video: "Video" else: "Audio"
@@ -592,15 +601,28 @@ proc formatsResults(d: OptionsDialog, ui: Ui, c: Config, p: var Pane) =
 proc formatsPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: float32) =
   ui.group(p, "File association")
   const allW = 140'f32
-  discard ui.textField("o-search", rect(p.x + 8, p.y, p.w - 16 - allW, 26), d.search,
+  const builtW = 124'f32
+  discard ui.textField("o-search", rect(p.x + 8, p.y, p.w - 16 - allW - builtW, 26), d.search,
     "Search extensions or MIME types")
+  let builtPos = vec2(p.x + p.w - allW - builtW, p.y + 2)
+  discard ui.checkbox("o-assocbuiltin", builtPos, "Built-in only", c.assocBuiltInOnly)
+  var adders: seq[string]  # the plugins that add types, on or off
+  for pg in Plugins:
+    if pg.types.all.len > 0: adders.add pg.name & "'s"
+  ui.tip(rect(builtPos.x, builtPos.y, builtW, 22),
+    "Only the types the player opens by itself, none a plugin adds" &
+    (if adders.len > 0: " (" & adders.join(", ") & ")." else: "."))
   let allPos = vec2(p.x + p.w - allW, p.y + 2)
   discard ui.checkbox("o-assocall", allPos, "Show all types", c.assocShowAll)
+  var kinds = @["MIDI", "every tracker module"]  # and the plugins' turned on
+  if not c.assocBuiltInOnly:
+    for pg in Plugins:
+      if pg.types.all.len > 0 and c.pluginOn(pg.id): kinds.add pg.name & "'s"
   ui.tip(rect(allPos.x, allPos.y, allW, 22),
-    "Every type the player opens: MIDI, every tracker module and game audio too." &
+    "Every type the player opens: " & kinds[0 .. ^2].join(", ") & " and " & kinds[^1] & " too." &
     (when defined(windows): "" else:
       " One without a MIME type gets Majestic's own while associated."))
-  d.loadAssoc(c.assocShowAll)
+  d.loadAssoc(c)
   p.y += 34
 
   let footer = 8'f32 + 34 + 18  # buttons and the status line below the list
@@ -2228,6 +2250,8 @@ proc libItemPath*(d: OptionsDialog, c: Config): string =
 proc libItemInfo*(d: OptionsDialog, path: string): PathInfo =
   if d.pathInfo != nil: d.pathInfo(path) else: (rsUnknown, false)
 
+const AskTrashLabel = "Ask before deleting the files selected in the Library (Delete)"
+
 proc librariesResults(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane) =
   ## Libraries while searching: the matching libraries; a click selects one.
   ui.group(p, "Libraries")
@@ -2239,6 +2263,7 @@ proc librariesResults(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane) =
       of lkCustom: &"{l.exts.len} type(s)")
     if ui.show(p, l.name, l.paths.join(" ")) and ui.resultRow(p, l.name, what):
       (d.libSel, d.libItem, d.libRenaming) = (i, -1, false)
+  ui.checkRow(p, "o-lib-asktrash", AskTrashLabel, c.libraryAskTrash)
 
 proc libListKeys(d: OptionsDialog, ui: Ui, c: var Config) =
   ## The libraries' list with the keyboard: Up/Down select, Insert creates,
@@ -2293,7 +2318,8 @@ proc librariesPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom:
   ui.group(p, "Libraries")
   ui.hint(p, "The Library panel (View > Library) lists the media in each library's folders, subfolders included, and files.")
   let top = p.y + 2
-  let h = max(320'f32, bottom - top - 4)
+  const AskH = 30'f32  # the Ask before deleting box, under the lists
+  let h = max(320'f32, bottom - top - 4 - AskH)
   let keys = ui.focusId.len == 0
   if keys and ui.navId == "o-lib-list" and not d.libRenaming: d.libListKeys(ui, c)
   if keys and ui.navId == "o-lib-items": d.libItemKeys(ui, c)
@@ -2367,7 +2393,12 @@ proc librariesPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom:
   # The selected library's folders and files, and its types.
   let rx = lx + LibListW + 16
   let rw = p.x + p.w - rx
-  p.y = top + h
+  # Delete on the Library panel's files: a question first.
+  let ask = vec2(lx, top + h + 6)
+  discard ui.checkbox("o-lib-asktrash", ask, AskTrashLabel, c.libraryAskTrash)
+  ui.tip(rect(ask.x, ask.y, 24 + ui.textSize(AskTrashLabel).x, 22),
+    "Delete on the Library panel's files moves them to the trash")
+  p.y = top + h + AskH
   if sel2 < 0:
     ui.textIn("Create a library with the + button", rect(rx, top, rw, h), colTextDim, FontSmall,
       h = CenterAlign)
@@ -2514,6 +2545,8 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
   ## Draws the window's contents filling r (the Options window's client area).
   ## before is the config when it opened, for the pages with unsaved changes.
   let w = ui.window
+  # A page of a plugin turned off gives way to the one above it.
+  if not d.page.shown: d.selectPage(ui, opAudioFiles)
   # Keys that belong to the window, not to a text field being edited.
   let keys = ui.focusId.len == 0
   let enter = keys and (w.buttonPressed[KeyEnter] or w.buttonPressed[NumpadEnter])
@@ -2562,6 +2595,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
     # Every page in the tree's order, keeping the rows that match.
     p.find = strutils.splitWhitespace(d.find.toLowerAscii)
     for (page, _) in Tree:
+      if not page.shown: continue
       p.page = page
       case page
       of opPlayer: playerPage(ui, c, p)

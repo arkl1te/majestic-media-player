@@ -139,6 +139,54 @@ proc predecessor(s: TrackerSong, o, r: int): (int, int) =
   while n >= 0 and s.orderPatterns[n] < 0: dec n
   if n >= 0: (n, s.rows(s.orderPatterns[n]) - 1) else: (-1, -1)
 
+proc step(s: TrackerSong, a, b: RowMark): int =
+  ## 1 when row b follows row a in pattern order, -1 when it comes just
+  ## before it (a song stepping back through a pattern, row by row with
+  ## jumps), 0 for any other jump.
+  let next = (b.order.int, b.row.int)
+  if s.successor(a.order.int, a.row.int) == next: 1
+  elif s.predecessor(a.order.int, a.row.int) == next: -1
+  else: 0
+
+proc arrival(s: TrackerSong, i: int): int =
+  if i > 0: s.step(s.marks[i - 1], s.marks[i]) else: 0
+
+proc departure(s: TrackerSong, i: int): int =
+  ## The way mark i's row leaves; the song's last row glides on (the way it
+  ## came) until the song ends.
+  if i + 1 < s.marks.len: s.step(s.marks[i], s.marks[i + 1])
+  elif s.done: (if s.arrival(i) != 0: s.arrival(i) else: 1)
+  else: 0
+
+proc jumpedIn(s: TrackerSong, i: int): float32 =
+  ## Where mark i's row starts after a jump: as its own way of leaving has
+  ## it, or (leaving by a jump too) as the next one's.
+  var j = i
+  for _ in 0 ..< 16:
+    case s.departure(j)
+    of 1: return 0.5
+    of -1: return -0.5
+    else:
+      if j + 1 >= s.marks.len: break
+      inc j
+  0.5
+
+proc glide(s: TrackerSong, i: int, frac: float32): float32 =
+  ## Where mark i's row's top is, frac of the way through it, in rows below
+  ## the band's middle. A row played forward rises through the band (0.5 to
+  ## -0.5), one played backward sinks (-0.5 to 0.5), and one the song turns
+  ## back at (as when it swings between two rows) comes to the middle and
+  ## goes back. A jump keeps the place where the next row starts, so the
+  ## rows change under the band without the grid jumping.
+  let a = s.arrival(i)
+  let start = if a != 0: 0.5'f32 * a.float32 else: s.jumpedIn(i)
+  let d = s.departure(i)
+  if a != 0 and d == -a: return start * abs(1 - 2 * frac)
+  let finish = if d != 0: -0.5'f32 * d.float32
+               elif i + 1 < s.marks.len: s.jumpedIn(i + 1)
+               else: start
+  start + (finish - start) * frac
+
 proc drawCell(ui: Ui, cell: Cell, pos: Vec2, cw: float32, font: string, k: float32) =
   ## The cell's characters in their highlight colors, run by run.
   var i = 0
@@ -163,14 +211,13 @@ proc draw*(c: TrackerChart, ui: Ui, area: Rect, t: float, side = SideTags()) =
   let mi = s.markAt(t)
   let m = s.marks[mi]
   let (order, row) = (m.order.int, m.row.int)
-  # Between this row and the next one, if that one follows it in the
-  # pattern: the rows glide up rather than jump. The last row glides on
-  # until the song ends.
+  # Between this row and the next one: the rows glide (up, or down while
+  # the song steps back through a pattern) rather than jump. The last row
+  # glides on until the song ends.
   var frac = 0'f32
   if mi + 1 < s.marks.len:
     let n = s.marks[mi + 1]
-    if s.successor(order, row) == (n.order.int, n.row.int) and n.t > m.t:
-      frac = clamp((t - m.t) / (n.t - m.t), 0, 1).float32
+    if n.t > m.t: frac = clamp((t - m.t) / (n.t - m.t), 0, 1).float32
   elif s.done and s.length > m.t:
     frac = clamp((t - m.t) / (s.length - m.t), 0, 1).float32
 
@@ -333,7 +380,7 @@ proc draw*(c: TrackerChart, ui: Ui, area: Rect, t: float, side = SideTags()) =
       if i < cells.len:
         ui.drawCell(cells[i], vec2(colsLeft + ch.float32 * colW + CellPad, y + 1), cw, font, k)
     ui.sk.popClipRect()
-  let y0 = bandY + (0.5 - frac) * rowH
+  let y0 = bandY + s.glide(mi, frac) * rowH
   drawRow(order, row, y0)
   var (o, r) = (order, row)
   var y = y0

@@ -54,6 +54,11 @@ type
     ## Options > Libraries: the file types a library lists.
     lkAudio = "audio", lkVideo = "video", lkAll = "all", lkCustom = "custom"
 
+  LibraryGrouping* = enum
+    ## Group by Folder as last ticked or unticked with the library shown;
+    ## never: as All's (libraryGroupFolders).
+    lgAsAll = "asAll", lgFolders = "folders", lgFlat = "flat"
+
   Library* = object
     ## A library of the Library panel: folders (walked with their subfolders)
     ## and files, in the order Options lists them.
@@ -64,6 +69,7 @@ type
     hidden*: bool                  # left out of the panel's list, of All and of searches
     nameParents*: Table[string, int]  # a listed folder's (normPath) parent named beside it, as
                                       # folders up (Name After); not there: automatic
+    grouping*: LibraryGrouping     # its files under a header per folder or not (Group by Folder)
 
   SavedTransform* = object
     ## Pan, rotate & zoom state, kept when "Remember last pan, rotation
@@ -122,6 +128,9 @@ type
     playlistGroupPattern*: string = DefaultGroupPattern  # foobar2000 title formatting (folderpics.formatTitle)
     showRunLog*: bool = false
     plugins*: Table[string, bool]  # View > Plugins...: on or off by plugin id; not there: its default
+    modArcReplayGain*: bool = false  # ModArchive Music: each song's ReplayGain analyzed and applied before it plays
+    modArcRadio*: bool = false     # ModArchive Music's Play as last turned on or off: on, a song of it
+                                   # playing again (Play after a restart) turns it back on
     showSubEditor*: bool = false
     subEditorHeight*: float = 300  # pixels, changed by dragging its bottom edge
     subFindCase*: bool = false     # the subtitle editor's search matches case
@@ -149,6 +158,7 @@ type
     librarySortDescending*: bool = false
     librarySearch*: string = ""
     librarySearchWithin*: bool = false  # its in: tags naming libraries were made within: (once, as in: names folders since)
+    libraryAskTrash*: bool = true  # Delete in the Library asks before moving its selected files to the trash
     showOsd*: bool = true
     frameMode*: FrameMode = fmFit
     aspectOverride*: string = ""   # "" = original, else "4:3", "16:9", ...
@@ -196,6 +206,8 @@ type
     openDir*: string = ""          # "" = the playing file's folder, else lastDir
     assocShowAll*: bool = false    # Options > Formats lists every type the player opens,
                                    # those the MIME database lacks too (given its own)
+    assocBuiltInOnly*: bool = false  # Options > Formats lists the player's own types alone,
+                                     # none a plugin adds
     mkvpropedit*: string = ""      # "" = found automatically (mkvtoolnix.findMkvpropedit)
     ytdlp*: string = ""            # "" = found automatically (ytdlp.findYtdlp)
     # Options > Player > Keys
@@ -376,6 +388,17 @@ proc moveColumn*(order, shown: var seq[PlaylistField], f: PlaylistField, to: int
            elif to > 0: order.find(shown[to - 1]) + 1
            else: 0
   order.insert(f, at)
+
+proc sameScan*(x, y: seq[Library]): bool =
+  ## The libraries alike but for their grouping, which changes how the panel
+  ## lists them, not what is scanned (nor what Options > Libraries shows).
+  if x.len != y.len: return false
+  for i in 0 ..< x.len:
+    var l = x[i]
+    l.grouping = y[i].grouping
+    if l != y[i]: return false
+  true
+
 proc validColor*(hex: string): bool =
   ## "#RRGGBB" (or "RRGGBB") as typed in Options.
   let h = hex.strip.strip(trailing = false, chars = {'#'})
@@ -1094,17 +1117,18 @@ const GameAudioExtensions* = block:
     if e notin VgmNoScanExtensions: s.add e
   s
 
-const AssocGameAudioExtensions* = [
-  ## The game audio types offered in File Associations (on Windows: the
-  ## desktop's MIME database has none of them): the common ones.
-  "adx", "hca", "brstm", "bcstm", "bfstm", "bwav", "dsp", "at3", "at9", "fsb", "wem",
-  "xwb", "awb", "acb", "xma", "msf", "vag", "ads", "nus3audio", "lopus", "txtp"]
+const OtherMediaExtensions = @VideoExtensions & @AudioExtensions & @TrackerExtensions &
+  @MidiExtensions
+const MediaExtensions = OtherMediaExtensions & GameAudioExtensions
 
-static:
-  for e in AssocGameAudioExtensions: doAssert e in GameAudioExtensions, e
+proc gameAudioExtensions*(): seq[string] =
+  ## GameAudioExtensions while the Game Audio plugin is on, else none.
+  if gameAudioOn(): @GameAudioExtensions else: @[]
 
-const MediaExtensions* = @VideoExtensions & @AudioExtensions & @TrackerExtensions &
-  @MidiExtensions & GameAudioExtensions
+proc mediaExtensions*(): seq[string] =
+  ## The files the player gathers and offers: game audio's only while the
+  ## Game Audio plugin is on (gameAudioOn).
+  if gameAudioOn(): MediaExtensions else: OtherMediaExtensions
 
 const SubtitleExtensions* = ["srt", "ass", "ssa", "vtt", "sub", "sup", "idx", "smi"]
 
@@ -1117,4 +1141,6 @@ proc isImageFile*(path: string): bool =
   path.splitFile.ext.toLowerAscii.strip(chars = {'.'}) in ImageExtensions
 
 proc isMediaFile*(path: string): bool =
-  path.splitFile.ext.toLowerAscii.strip(chars = {'.'}) in MediaExtensions
+  ## A file a folder's files are gathered with (mediaExtensions).
+  let ext = path.splitFile.ext.toLowerAscii.strip(chars = {'.'})
+  if gameAudioOn(): ext in MediaExtensions else: ext in OtherMediaExtensions

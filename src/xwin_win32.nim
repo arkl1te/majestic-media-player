@@ -439,6 +439,10 @@ proc setClientSize*(window: Window, size: IVec2) =
   discard SetWindowPos(h, 0, 0, 0, size.x + f.x, size.y + f.y,
     SWP_NOACTIVATE or SWP_NOZORDER or SWP_NOMOVE)
 
+proc askClientSize*(window: Window, size: IVec2) =
+  ## setClientSize, which doesn't wait for the size here.
+  window.setClientSize(size)
+
 proc setDecorated*(window: Window, on: bool) =
   ## Shows or hides the title bar and borders, keeping the content size.
   ## Hidden, the sizing border stays in the style, out of sight (the hook

@@ -82,7 +82,10 @@ proc setMultiSelect() =
 
 proc registerApp() =
   ## The ProgID that opens files with this executable, and the capabilities
-  ## that list the player under Settings > Default apps.
+  ## that list the player under Settings > Default apps: the usual types, the
+  ## plugins' turned on among them. A plugin's turned off leave, unless
+  ## associated still (asked of the registry: the list applied may not show
+  ## them, Built-in only).
   let exe = getAppFilename()
   let cmd = openCommand()
   regSet(r"Software\Classes\" & ProgId, "", "Media file")
@@ -95,8 +98,16 @@ proc registerApp() =
   regSet(AppKey & r"\Capabilities", "ApplicationName", AppTitle)
   regSet(AppKey & r"\Capabilities", "ApplicationDescription",
     "Dark-themed media player built on mpv")
-  for ext in @VideoExtensions & @AudioExtensions & @AssocTrackerExtensions & @AssocGameAudioExtensions:
+  var offered = @VideoExtensions & @AudioExtensions & @AssocTrackerExtensions
+  for p in plugged:
+    if p.on: offered.add p.types.usual
+  for ext in offered:
     regSet(AppKey & r"\Capabilities\FileAssociations", "." & ext, ProgId)
+  for p in plugged:
+    if p.on: continue
+    for ext in p.types.usual:
+      if ext notin offered and regGet(classKey(ext)) != ProgId:
+        regDelete(AppKey & r"\Capabilities\FileAssociations", "." & ext)
   regSet(r"Software\RegisteredApplications", AppTitle, AppKey & r"\Capabilities")
 
 proc updateRegistration*() =
@@ -109,12 +120,14 @@ proc updateRegistration*() =
   except OSError: return
   SHChangeNotify(SHCNE_ASSOCCHANGED, 0, nil, nil)
 
-proc loadAssocItems*(all = false): seq[AssocItem] =
-  ## `all`: every type the player opens (Show all types), not only the usual.
-  for (ext, video, extra) in assocExtensions(all):
+proc loadAssocItems*(all = false, builtIn = false): seq[AssocItem] =
+  ## `all`: every type the player opens (Show all types), not only the usual;
+  ## `builtIn`: no plugin's types (assocExtensions).
+  for (ext, video, extra, keptBy) in assocExtensions(all, builtIn):
     # Each extension is its own type here; the "MIME" shown is ".ext".
-    var it = AssocItem(ext: ext, mimes: @["." & ext], video: video, extra: extra)
+    var it = AssocItem(ext: ext, mimes: @["." & ext], video: video, extra: extra, keptBy: keptBy)
     it.current = regGet(classKey(ext)) == ProgId
+    if keptBy.len > 0 and not it.current: continue  # a plugin's turned off
     it.checked = it.current
     result.add it
   result.sort(proc (x, y: AssocItem): int = cmp(x.ext, y.ext))

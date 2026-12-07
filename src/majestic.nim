@@ -16,6 +16,7 @@ import wsaud, m2c, vgm
 from loopclips import nil  # its request/poll/cancel would clash with waveform's
 import plugins
 from modarchive import nil  # its poll/cancel/running would clash with others'
+from trash import nil  # its poll/running would clash with others'
 from folderpics import formatTitle, fileFields
 from std/uri import encodeUrl, decodeUrl, parseUri, decodeQuery, UriParseError
 when defined(posix): from std/posix import access, W_OK
@@ -35,6 +36,7 @@ const
     for i, c in s: bytes[i] = byte(c)
     bytes
   MinWindow = ivec2(480, 270)
+  SideDragIdle = 0.3  ## seconds a window edge's drag holds still before it counts as over
   MinCompactWindow = ivec2(16, 16)  ## pixels, not UI units: compact mode shrinks all the way
   OptionsSize = ivec2(912, 684)
   TypesSize = ivec2(600, 600)   ## Options > Libraries > Custom...
@@ -183,6 +185,7 @@ type
     takeLinks: proc (links: seq[string]): seq[string]  ## links dropped: those it leaves
                                       ## to open as usual (the rest it acts on)
     tick: proc ()                     ## every iteration
+    turnedOn: proc ()                 ## turned on in View > Plugins...
     turnedOff: proc ()                ## turned off in View > Plugins...
 
   ModArc = ref object
@@ -194,6 +197,16 @@ type
     want: bool                        ## one is to play as soon as it's fetched
     failures: int                     ## fetches failed in a row
     retryAt: float                    ## no fetch before then, after a failure
+    measuring: seq[tuple[module: modarchive.Module, pick: bool]]  ## fetched, their ReplayGain
+                                      ## to analyze first (Analyze and Apply ReplayGain); pick:
+                                      ## a dropped link's, to play then, else to be `ready`
+    rg: RgJob                         ## the analysis of measuring[0], once under way
+    old: seq[tuple[id: int, path: string]]  ## songs kept as older versions kept them, to move
+    oldRead: bool                     ## those looked for (once a run)
+    info: modarchive.InfoJob          ## the page of one of them being read
+    infoAt: float                     ## the next page read no sooner (a second apart)
+    infoFails: int                    ## pages that couldn't be had, in a row
+    moved: int                        ## songs moved since the playlists were last saved
 
   LibCtx = enum
     lcLibrary, lcFolder, lcBlank, lcFiles, lcHeader  ## where in the Library panel its menu was opened
@@ -466,6 +479,10 @@ type
     tabPlaying: int = -1      ## the one playing (next/previous/the end go on in it), -1 none
     closedTabs: seq[PlaylistTab]  ## closed playlists, the latest last, for Restore
     queue: seq[tuple[tab: int, path: string, at: int]]  ## the playback queue: playlist id, entry and where it was
+    trashWait: seq[tuple[path: string, outright: bool, at: float, tries: int]]
+      ## files to go (trashLibrary), each once the player lets go of it and from `at` on;
+      ## outright: deleted, not moved to the trash (ModArchive Music's downloads)
+    trashJobs: seq[trash.TrashJob]  ## files being moved to the trash
     tabRects: seq[Rect]       ## the tabs as last drawn, and the + button after them
     tabPlus: Rect
     tabNew: Rect              ## where rows or files dropped make a new playlist
@@ -656,6 +673,8 @@ type
     cfmQuestion: string       ## the question itself, under it
     cfmSize: IVec2            ## its size, fitted to the text (confirmLayout)
     cfmYes: proc ()           ## run on Yes
+    cfmDontAsk: proc ()       ## run on Yes with Don't ask me again ticked; nil: no such box
+    cfmDontAskTicked: bool
     upJob: UpJob              ## Check for Updates at work: the check, then getting the release
     thumb: ThumbJob           ## the YouTube link's thumbnail, for while no video track shows
     thumbTex: GLuint          ## it, uploaded
@@ -916,6 +935,7 @@ type
     rgJob: RgJob              ## the playlist's ReplayGain > Analyze and Apply ..., while measuring
     rgShown: int              ## its percent as the status bar last drew it
     rgOpenTagged: string      ## the open file, when it tagged it: opened again at the end
+    rgQuiet: bool             ## the job is a plugin's: no OSD messages of its start and end
     saveSrc: string           ## the file or link File > Save asked where to save
     ytRetry: string           ## a link to open again at ytRetryAt
     ytRetryAt: float
@@ -1152,6 +1172,19 @@ type
     flexAt: float             ## and when that was,
     flexFromW: float32        ## and the window's width (UI units) before it
     unmaxAt: float            ## when the window was last restored from maximized
+    # A window edge's drag with a video open goes to the side column (videoEdgeFlex).
+    sideDrag: bool            ## one is under way (or just paused)
+    sideDragAt: float         ## when it last changed the window's width
+    sideDragFrom: float       ## cfg.playlistWidth when it began: the column's width
+                              ## again if the drag closes it
+    sideCut: float32          ## how much of the column (UI units, laid out
+                              ## PlaylistMinWidth wide) the window's right edge
+                              ## covers, the drag having narrowed it past that
+    sideSnap: int             ## the drag ended with the column partly covered: 1 the
+                              ## window widens to show it, -1 narrows to hide it and
+                              ## it closes, once that width arrives
+    sideSnapW: int32          ## that width, pixels
+    sideSnapAt: float         ## when it was last asked for
     # render scheduling
     frameFlag, previewFlag: bool
     framePending: bool        ## mpv has a frame queued for frameDue
@@ -1413,13 +1446,15 @@ proc edgeFlexedPanel(p, oldW, newW: float32, rightEdge: bool): float32 =
   let videoGives = min(-d, max(0'f32, v - MinWindow.x.float32 / 2))
   max(PlaylistMinWidth, p + d + videoGives)
 
-proc ownResize(a: App, size: IVec2) =
+proc ownResize(a: App, size: IVec2, wait = true) =
   ## Majestic resizes the window to size (pixels): the side column keeps its
-  ## width while that arrives (see flexPanel).
+  ## width while that arrives (see flexPanel). wait false: only asks for it
+  ## (askClientSize).
   if size.x != a.window.size.x:
     a.ownW = size.x
     a.ownUntil = epochTime() + 1.0
-  a.window.setClientSize(size)
+  if wait: a.window.setClientSize(size)
+  else: a.window.askClientSize(size)
 
 proc runLogHeight(a: App): float32 =
   max(RunLogMinHeight, round(a.cfg.runLogHeight).float32)
@@ -1474,9 +1509,79 @@ proc setPanelWidth(a: App, w: float32) =
       a.cfg.playlistWidth = flexedPanel(w, a.window.size.x.float32 / s, a.cfg.windowW.float32 / s)
   else: a.cfg.playlistWidth = w
 
+proc setLibraryShown(a: App, shown: bool, resize = true)
+
+proc closeSide(a: App) =
+  ## Hides the side column (playlist and library), the window keeping its
+  ## size: the video frame takes the room.
+  a.cfg.showPlaylist = false
+  a.setLibraryShown(false, resize = false)
+
+proc videoEdgeFlex(a: App, d: float32) =
+  ## A window edge's drag (either edge) widening it by d (UI units) while a
+  ## video is open: the side column takes it all, the video frame keeping its
+  ## size. Narrower than PlaylistMinWidth, the column slides under the
+  ## window's right edge (sideCut); once all covered, it closes, set to open
+  ## again as wide as before the drag.
+  let t = epochTime()
+  if not a.sideDrag:
+    (a.sideDrag, a.sideDragFrom) = (true, a.cfg.playlistWidth)
+  (a.sideDragAt, a.sideSnap) = (t, 0)
+  # Frames to see the drag stop (settleSideDrag).
+  a.dirtyUntil = max(a.dirtyUntil, t + SideDragIdle + 0.1)
+  let shown = a.panelW - a.sideCut + d
+  if shown >= PlaylistMinWidth: (a.cfg.playlistWidth, a.sideCut) = (shown.float, 0'f32)
+  elif shown > 0: (a.cfg.playlistWidth, a.sideCut) = (PlaylistMinWidth.float, PlaylistMinWidth - shown)
+  else:
+    (a.cfg.playlistWidth, a.sideCut) = (a.sideDragFrom, 0'f32)
+    a.closeSide()
+
+proc applySideSnap(a: App) =
+  ## The column, partly covered until then, closes (snap -1) or shows whole
+  ## (1): the drag that covered it is over.
+  if a.sideSnap < 0 and a.sideShown:
+    a.cfg.playlistWidth = a.sideDragFrom
+    a.closeSide()
+  (a.sideCut, a.sideSnap, a.sideDrag) = (0'f32, 0, false)
+
+proc settleSideDrag(a: App, w: int32, t: float) =
+  ## Each frame, the window w pixels wide: ends the window edge's drag that
+  ## went to the side column (videoEdgeFlex) once its width stops changing.
+  ## Xwayland can't tell when KWin's drag lets go, and KWin ignores a resize
+  ## asked for while it's held. A column left partly covered then snaps: less
+  ## than half of it showing, the window narrows by that and the column
+  ## closes; else the window widens to show it whole, the video frame keeping
+  ## its size either way. That width is asked for again until it comes (the
+  ## drag was only paused, or still held), or the drag goes on.
+  if not a.sideDrag or pointerButtonsDown(): return
+  let idle = t - a.sideDragAt
+  if a.sideSnap == 0:
+    if a.sideCut <= 0 or not a.sideShown:
+      # Nothing to snap; a pause shorter than that is still the same drag
+      # (the column's width before it, if it closes later).
+      if idle > 1.5: (a.sideDrag, a.sideCut) = (false, 0'f32)
+      return
+    if idle < SideDragIdle: return
+    let shown = PlaylistMinWidth - a.sideCut
+    a.sideSnap = if shown < PlaylistMinWidth / 2: -1 else: 1
+    let d = a.px(ivec2(int32(round(if a.sideSnap < 0: -shown else: a.sideCut)), 0))
+    if d.x == 0:
+      a.applySideSnap()
+      return
+    a.sideSnapW = w + d.x
+  elif w == a.sideSnapW or idle > 10:  # came, or never will (a tiled window)
+    a.applySideSnap()
+    return
+  elif t - a.sideSnapAt < SideDragIdle: return
+  a.sideSnapAt = t
+  a.ownResize(ivec2(a.sideSnapW, a.window.size.y), wait = false)
+  a.dirtyUntil = max(a.dirtyUntil, t + SideDragIdle + 0.1)
+
 proc flexPanel(a: App) =
   ## Each frame: a change in the window's width Majestic didn't ask for goes
-  ## to the side column or the video frame. Dragging the window's right edge
+  ## to the side column or the video frame. With a video open, dragging
+  ## either edge of the window, to the side column (videoEdgeFlex), with
+  ## Shift held to the video frame. Else, dragging the window's right edge
   ## (its left edge staying put), to the side column; its left edge, to the
   ## video frame (edgeFlexedPanel); with Shift held, the other way around.
   ## Any other (maximizing, tiling), to whichever is wider (flexedPanel).
@@ -1502,23 +1607,32 @@ proc flexPanel(a: App) =
     a.maxPanelW = 0
     a.unmaxAt = t
   if a.flexW > 0 and w != a.flexW:
-    let own = t < a.ownUntil
+    # While a snap's width is asked for (settleSideDrag), any other is the drag's.
+    let own = t < a.ownUntil and (a.sideSnap == 0 or w == a.ownW)
     if own and w == a.ownW: a.ownUntil = 0
     if not own and s == a.flexScale and a.sideShown:
       let (oldW, newW) = (a.flexW.float32 / s, w.float32 / s)
       let leftStays = x == a.flexX
       let rightStays = x + w == a.flexX + a.flexW
-      let p =
-        if a.window.maximized or t - a.unmaxAt < 0.5 or leftStays == rightStays:
-          flexedPanel(a.panelW, oldW, newW)
-        else:
-          # Shift swaps the edges' roles: the right edge's drag goes to the
-          # video frame, the left edge's to the side column.
-          edgeFlexedPanel(a.panelW, oldW, newW, rightEdge = leftStays xor shiftHeld())
-      if a.maxPanelW > 0: a.maxPanelW = p
-      else:
+      let edge = not (a.window.maximized or t - a.unmaxAt < 0.5 or leftStays == rightStays)
+      let video = a.player.hasRealVideo
+      if a.maxPanelW <= 0:
         (a.flexFrom, a.flexAt, a.flexFromW) = (a.cfg.playlistWidth, t, oldW)
-        a.cfg.playlistWidth = p
+      if edge and video and not shiftHeld():
+        a.videoEdgeFlex(newW - oldW)
+      else:
+        a.sideCut = 0
+        let p =
+          if not edge: flexedPanel(a.panelW, oldW, newW)
+          else:
+            # Shift swaps the edges' roles: the right edge's drag goes to the
+            # video frame, the left edge's to the side column. With a video,
+            # both go to the video frame.
+            edgeFlexedPanel(a.panelW, oldW, newW,
+                            rightEdge = not video and (leftStays xor shiftHeld()))
+        if a.maxPanelW > 0: a.maxPanelW = p
+        else: a.cfg.playlistWidth = p
+  a.settleSideDrag(w, t)
   (a.flexW, a.flexX, a.flexScale) = (w, x, s)
 
 proc chromeSize(a: App): IVec2 =
@@ -2594,6 +2708,7 @@ proc duplicateTab(a: App, i: int) =
   var t = newTab(a.tabNames.uniqueName(a.tabs[i].name))
   t.entries = a.tabEntries(i)
   (t.columns, t.columnWidths, t.columnOrder) = (a.tabs[i].columns, a.tabs[i].columnWidths, a.tabs[i].columnOrder)
+  (t.ownGroups, t.groups) = (a.tabs[i].ownGroups, a.tabs[i].groups)
   a.showTab(a.insertTab(t, i + 1))
 
 proc ownColumns(a: App): bool =
@@ -2618,6 +2733,15 @@ proc plColumnOrder(a: App): var seq[PlaylistField] =
 proc saveColumns(a: App) =
   ## The shown columns changed: saved where they're kept.
   if a.ownColumns: a.savePlaylistStore() else: a.cfg.save()
+
+proc ownGroups(a: App): bool =
+  ## The shown playlist shows or hides its groups itself ("Override groups
+  ## for this playlist").
+  a.tabView in 0 ..< a.tabs.len and a.tabs[a.tabView].ownGroups
+
+proc plShowGroups(a: App): bool =
+  ## Whether the shown playlist has its entries under group headers.
+  if a.ownGroups: a.tabs[a.tabView].groups else: a.cfg.playlistGroups
 
 proc stepTab(a: App, step: int) =
   ## Ctrl+Tab / Ctrl+Shift+Tab: the next or previous playlist, round the end.
@@ -4357,10 +4481,26 @@ proc modArcKept(a: App): HashSet[string] =
     for e in a.tabEntries(i):
       if modarchive.moduleIdOf(e) > 0: result.incl e
   if a.modArc.ready.id != 0: result.incl a.modArc.ready.path
+  for x in a.modArc.measuring: result.incl x.module.path
+
+proc modArcLibrary(a: App): int =
+  ## The ModArchive library (Keep Played Songs in a Library): the one
+  ## listing the played modules' folder alone; -1 for none.
+  let root = modarchive.cacheRoot().normPath
+  for i, l in a.cfg.libraries:
+    if l.paths.len == 1 and l.paths[0].normPath == root: return i
+  -1
 
 proc modArcAdd(a: App, module: modarchive.Module, play: bool) =
-  ## A module goes at the end of the Default playlist, and plays when `play`.
+  ## A module goes at the end of the Default playlist, and plays when `play`:
+  ## kept with those played from now on (settle), and so in the ModArchive
+  ## library, if there's one.
   if a.editLocked: return
+  var module = module
+  let was = module.path
+  modarchive.settle(module)
+  if module.path != was and a.modArcLibrary >= 0:
+    a.library.walkAgain(modarchive.cacheRoot())
   let path = module.path
   let title = module.title
   let s = a.scratchTab
@@ -4378,23 +4518,109 @@ proc modArcDeliver(a: App, play: bool) =
   m.ready = modarchive.Module()
   a.modArcAdd(module, play)
 
+proc saveReplayGain(a: App, mode: RgMode, files: seq[string], quiet = false)  # below
+proc cancelReplayGain(a: App)  # below
+
+proc modArcMeasures(a: App, module: modarchive.Module): bool =
+  ## Analyze and Apply ReplayGain is on, and the song has no values yet (in
+  ## its .m2c: modules keep no tags).
+  a.cfg.modArcReplayGain and canWriteGain(module.path) and
+    "REPLAYGAIN_TRACK_GAIN" notin readSide(module.path).tags
+
+proc modArcMeasure(a: App) =
+  ## The songs fetched whose ReplayGain is analyzed and applied before they
+  ## play: one at a time, as Analyze and Apply as Track does, after any
+  ## analysis of the user's. Done (or failed, or cancelled), a song becomes
+  ## the one fetched ahead, or plays (a dropped link's).
+  let m = a.modArc
+  if m.measuring.len == 0: return
+  if m.rg != nil:
+    if not m.rg.done: return  # pollReplayGain polls it, as a.rgJob
+    m.rg = nil
+    let (module, pick) = m.measuring[0]
+    m.measuring.delete(0)
+    if pick: a.modArcAdd(module, play = true) else: m.ready = module
+    return
+  if a.rgJob.running: return  # the user's own first
+  let (module, pick) = m.measuring[0]
+  a.saveReplayGain(rmTrack, @[module.path], quiet = true)
+  m.rg = a.rgJob
+  if pick or m.want: a.osd("ModArchive: analyzing ReplayGain...", 3)
+
+proc modArcMoved(a: App, was, path: string) =
+  ## A song kept moved (modarchive.migrate): the playlists' entries, the
+  ## queue's and the Library follow it.
+  for i in 0 ..< a.tabs.len:
+    if i == a.tabView:
+      for e in a.playlist.mitems:
+        if e == was: e = path
+    else:
+      for e in a.tabs[i].entries.mitems:
+        if e == was: e = path
+  for q in a.queue.mitems:
+    if q.path == was: q.path = path
+  a.mediaInfo.del was
+  inc a.modArc.moved
+
+proc modArcMigrate(a: App) =
+  ## The songs older versions kept (a folder named by each one's id, no tags
+  ## of their own): one at a time, a second apart, each one's page read for
+  ## its id, artist... (its .m2c) and the year it was uploaded, where it
+  ## moves (modarchive.migrate). One fetched ahead, unplayed, goes. The song
+  ## playing waits for another to play.
+  let m = a.modArc
+  if not m.oldRead:
+    m.oldRead = true
+    let keep = a.modArcKept
+    for (id, path) in modarchive.oldKept():
+      if path.parentDir.parentDir == modarchive.aheadRoot() and path notin keep:
+        modarchive.forget(path)
+      else: m.old.add (id, path)
+  if m.info != nil:
+    if not modarchive.poll(m.info): return
+    let j = m.info
+    m.info = nil
+    m.infoAt = now() + 1.0
+    if j.failed:
+      # Unreachable: tried again on the next run.
+      inc m.infoFails
+      if m.infoFails >= 3: m.old.setLen 0
+    elif j.path == a.player.path: m.old.add (j.id, j.path)
+    else:
+      m.infoFails = 0
+      let path = modarchive.migrate(j.path, j.id, j.info)
+      if path != j.path: a.modArcMoved(j.path, path)
+  if m.moved > 0 and (m.old.len == 0 or m.moved >= 20):
+    m.moved = 0
+    a.savePlaylistStore()
+    if a.modArcLibrary >= 0: a.library.walkAgain(modarchive.cacheRoot())
+  if m.info != nil or m.old.len == 0 or now() < m.infoAt: return
+  for i, (id, path) in m.old:
+    if path == a.player.path: continue
+    m.old.delete(i)
+    if fileExists(path): m.info = modarchive.fetchInfo(id, path)
+    return
+
 proc modArcTick(a: App) =
   let m = a.modArc
-  # A module a dropped link named: it plays as it comes.
+  # A module a dropped link named: it plays as it comes (its ReplayGain
+  # analyzed first, when asked to).
   if modarchive.poll(m.pick):
     let j = m.pick
     m.pick = nil
     if j.error.len == 0:
-      a.modArcAdd(j.module, play = true)
-      modarchive.prune(a.modArcKept)
+      if a.modArcMeasures(j.module): m.measuring.add (j.module, true)
+      else: a.modArcAdd(j.module, play = true)
+      modarchive.prune(a.modArcKept, a.modArcLibrary >= 0)
     else: a.osd("ModArchive: " & j.error, OsdError)
   if modarchive.poll(m.job):
     let j = m.job
     m.job = nil
     if j.error.len == 0:
-      m.ready = j.module
+      if a.modArcMeasures(j.module): m.measuring.add (j.module, false)
+      else: m.ready = j.module
       m.failures = 0
-      modarchive.prune(a.modArcKept)
+      modarchive.prune(a.modArcKept, a.modArcLibrary >= 0)
     elif m.playing:
       inc m.failures
       m.retryAt = now() + min(60.0, 5.0 * m.failures.float)
@@ -4403,9 +4629,20 @@ proc modArcTick(a: App) =
         m.want = false
         a.osd("ModArchive: " & j.error & "; gave up", OsdError)
       elif m.want: a.osd("ModArchive: " & j.error & "; trying again...", OsdError)
+  a.modArcMeasure()
+  a.modArcMigrate()
+  # Left on (modArcRadio) and one of its songs plays again from the Default
+  # playlist (Play after a restart, or picked there): it goes on as it was,
+  # the next song fetched ahead, none played now.
+  if not m.playing and a.cfg.modArcRadio and a.player.playing and not a.editLocked and
+     a.tabPlaying in 0 ..< a.tabs.len and a.tabs[a.tabPlaying].scratch and
+     modarchive.moduleIdOf(a.playingEntry) > 0:
+    (m.playing, m.failures, m.retryAt) = (true, 0, 0.0)
+    a.osd("ModArchive: radio resumed")
   if not m.playing: return
   if m.ready.id == 0:
-    if m.job == nil and now() >= m.retryAt: m.job = modarchive.fetchRandom()
+    if m.job == nil and not m.measuring.anyIt(not it.pick) and now() >= m.retryAt:
+      m.job = modarchive.fetchRandom()
     return
   if m.want:
     m.want = false
@@ -4426,14 +4663,18 @@ proc modArcRandomNow(a: App) =
     m.retryAt = 0
     a.osd("ModArchive: finding a random song...", 3)
 
-proc modArcPlay(a: App, on: bool, random = true) =
+proc modArcPlay(a: App, on: bool, random = true, remember = true) =
   ## Run > ModArchive Music > Play: on, a random song plays at once (unless
-  ## not `random`: a dropped link's module is to play instead).
+  ## not `random`: a dropped link's module is to play instead). Remembered
+  ## (modArcRadio) unless the plugin itself is being turned off.
   let m = a.modArc
   if on and a.editLocked:
     a.osd("The playlist follows the synchronized group's master")
     return
   m.playing = on
+  if remember and a.cfg.modArcRadio != on:
+    a.cfg.modArcRadio = on
+    a.cfg.save()
   m.failures = 0
   m.retryAt = 0
   if on:
@@ -4444,6 +4685,10 @@ proc modArcPlay(a: App, on: bool, random = true) =
     modarchive.cancel(m.pick)
     m.job = nil
     m.pick = nil
+    # Songs waiting on their ReplayGain go too (kept in the cache).
+    if m.rg != nil and a.rgJob == m.rg: a.cancelReplayGain()
+    m.rg = nil
+    m.measuring.setLen 0
     a.osd("ModArchive: off")
 
 proc modArcTakeLinks(a: App, links: seq[string]): seq[string] =
@@ -4494,12 +4739,41 @@ proc songPagesItem(a: App, m: MenuNode, paths: seq[string]) =
   m.item("Open Song in Browser" & (if songs.len > 1: &" ({min(songs.len, 10)} songs)" else: ""),
     action = proc () = a.openSongPages(songs))
 
+proc modArcSetLibrary(a: App, on: bool) =
+  ## Keep Played Songs in a Library: the ModArchive library made, listing
+  ## the songs played (their folder), scanned at once; off, it goes (the
+  ## songs stay in the cache, pruned as the rest).
+  let i = a.modArcLibrary
+  if on and i < 0:
+    let root = modarchive.cacheRoot()
+    try: createDir(root) except OSError: discard
+    let name = uniqueName(a.cfg.libraries.mapIt(it.name), "ModArchive")
+    # Each song is in a folder of its own: listed flat, not a header per song.
+    a.cfg.libraries.add Library(name: name, kind: lkAudio, paths: @[root], grouping: lgFlat)
+    a.osd("ModArchive: the songs played are in the " & name & " library", 3)
+  elif not on and i >= 0:
+    let name = a.cfg.libraries[i].name
+    a.cfg.libraries.delete(i)
+    a.osd("ModArchive: removed the " & name & " library", 3)
+  else: return
+  a.cfg.save()
+  a.library.configure(a.cfg.libraries)
+
 proc modArcPlugin(a: App): PluginHooks =
   a.modArc = ModArc()
   PluginHooks(id: "modarchive",
     runMenu: proc (m: MenuNode) =
       m.check("Play", checked = a.modArc.playing, action = proc () =
-        a.modArcPlay(not a.modArc.playing)),
+        a.modArcPlay(not a.modArc.playing))
+      m.sep()
+      # Each new song's ReplayGain analyzed and applied before it plays.
+      m.check("Analyze and Apply ReplayGain", checked = a.cfg.modArcReplayGain, action = proc () =
+        a.cfg.modArcReplayGain = not a.cfg.modArcReplayGain
+        a.cfg.save()
+        a.osd("ModArchive: ReplayGain analysis " & (if a.cfg.modArcReplayGain: "on" else: "off")))
+      # The songs played, kept (not pruned) and listed in a library of their own.
+      m.check("Keep Played Songs in a Library", checked = a.modArcLibrary >= 0, action = proc () =
+        a.modArcSetLibrary(a.modArcLibrary < 0)),
     videoMenu: proc (m: MenuNode) =
       if a.player.loaded: a.songPagesItem(m, @[a.player.path]),
     playlistMenu: proc (m: MenuNode, paths: seq[string]) = a.songPagesItem(m, paths),
@@ -4507,7 +4781,24 @@ proc modArcPlugin(a: App): PluginHooks =
     takeLinks: proc (links: seq[string]): seq[string] = a.modArcTakeLinks(links),
     tick: proc () = a.modArcTick(),
     turnedOff: proc () =
-      if a.modArc.playing: a.modArcPlay(false))
+      if a.modArc.playing: a.modArcPlay(false, remember = false)
+      # Left to move on a run with it on.
+      modarchive.cancel(a.modArc.info)
+      a.modArc.info = nil
+      if a.modArc.moved > 0: a.savePlaylistStore()
+      a.modArc.old.setLen 0
+      (a.modArc.oldRead, a.modArc.moved) = (false, 0))
+
+proc gameAudioPlugin(a: App): PluginHooks =
+  ## Game Audio (gameaudio): game sound formats through vgmstream (vgm.nim).
+  ## Everything it does hangs off vgm.isVgmPath and config.mediaExtensions,
+  ## which follow gameAudioOn: turned on or off, the Library walks its
+  ## folders again for the types gained or lost (configure). The file
+  ## playing plays on as it opened; the next one opens as the plugin says.
+  proc follow() =
+    setGameAudioOn(a.cfg.pluginOn("gameaudio"))
+    a.library.configure(a.cfg.libraries)
+  PluginHooks(id: "gameaudio", turnedOn: follow, turnedOff: follow)
 
 # --- plugins ----------------------------------------------------------------------
 
@@ -4516,6 +4807,7 @@ proc loadPlugins(a: App) =
   for info in Plugins:
     case info.id
     of "modarchive": a.plugins.add a.modArcPlugin()
+    of "gameaudio": a.plugins.add a.gameAudioPlugin()
     else: discard
 
 proc togglePlugin(a: App, id: string) =
@@ -4523,9 +4815,11 @@ proc togglePlugin(a: App, id: string) =
   let on = not a.cfg.pluginOn(id)
   a.cfg.setPluginOn(id, on)
   a.cfg.save()
-  if not on:
-    for p in a.plugins:
-      if p.id == id and p.turnedOff != nil: p.turnedOff()
+  a.cfg.followPlugins()
+  for p in a.plugins:
+    if p.id == id:
+      let hook = if on: p.turnedOn else: p.turnedOff
+      if hook != nil: hook()
 
 proc pluginsTakeLinks(a: App, links: seq[string]): seq[string] =
   ## Links dropped on the player: the plugins turned on act on theirs; the
@@ -8001,12 +8295,16 @@ proc ask(a: App, kind: DialogKind, purpose, title: string, start = "",
   a.dialog = startDialog(kind, purpose, title,
     if start.len > 0: start else: a.startDir, exts, filterName, extraFilters)
 
+proc mediaFilters(): seq[(string, seq[string])] =
+  ## The Open File dialogs' filters past Media files (Game audio while its
+  ## plugin is on).
+  result = @[("Tracker modules", @TrackerExtensions), ("MIDI files", @MidiExtensions)]
+  if gameAudioOn(): result.add ("Game audio", @VgmExtensions)
+  result.add ("Cue sheets", @["cue"])
+
 proc openFileDialog(a: App) =
-  a.ask(dkOpenFiles, "open", "Open File", exts = @MediaExtensions & "cue",
-    filterName = "Media files", extraFilters = @[("Tracker modules", @TrackerExtensions),
-                                                 ("MIDI files", @MidiExtensions),
-                                                 ("Game audio", @VgmExtensions),
-                                                 ("Cue sheets", @["cue"])])
+  a.ask(dkOpenFiles, "open", "Open File", exts = mediaExtensions() & "cue",
+    filterName = "Media files", extraFilters = mediaFilters())
 
 proc screenshot(a: App) =
   if not a.player.loaded: return
@@ -8102,9 +8400,10 @@ proc rgFiles(a: App): seq[string] =
   for i in a.plSelection:
     if a.playlist[i].rgTaggable: result.add a.playlist[i]
 
-proc saveReplayGain(a: App, mode: RgMode, files: seq[string]) =
+proc saveReplayGain(a: App, mode: RgMode, files: seq[string], quiet = false) =
   ## Measures files and writes their ReplayGain values into their tags;
-  ## rmAlbum also gives them all the album gain of them together.
+  ## rmAlbum also gives them all the album gain of them together. Quiet (a
+  ## plugin's), the OSD says nothing of it.
   if a.rgJob.running: return
   if files.len == 0: return
   # MIDI files measured as they play: with the SoundFont they play with.
@@ -8112,7 +8411,8 @@ proc saveReplayGain(a: App, mode: RgMode, files: seq[string]) =
   a.rgJob = rgscan.start(files, files.mapIt(a.mediaInfo.getOrDefault(it).duration), mode, fonts)
   a.rgShown = -1
   a.rgOpenTagged = ""
-  a.osd(&"Analyzing ReplayGain of {files.len} file" & (if files.len == 1: "" else: "s"))
+  a.rgQuiet = quiet
+  if not quiet: a.osd(&"Analyzing ReplayGain of {files.len} file" & (if files.len == 1: "" else: "s"))
 
 proc rgReport(a: App, did: string, written, total: int, failed: seq[string]) =
   ## The OSD's word on a finished ReplayGain job: how many, and the first
@@ -8164,7 +8464,8 @@ proc pollReplayGain(a: App) =
     a.dirtyUntil = max(a.dirtyUntil, now() + 0.05)  # the status bar's progress
   if not j.done: return
   a.rgJob = nil
-  if j.cancelled:
+  if a.rgQuiet: discard
+  elif j.cancelled:
     a.osd(&"ReplayGain analysis cancelled: applied to {j.written} of {j.paths.len} files")
   else: a.rgReport("applied to", j.written, j.paths.len, j.failed)
   a.reopenRetagged(a.rgOpenTagged)
@@ -8866,16 +9167,18 @@ proc confirmLayout(ui: Ui, text, question: string, width: float32):
         y += LineH
   (lines, y + 16 + 28 + 16)  # a gap, the buttons and the bottom margin
 
-proc showConfirm(a: App, title, text, question: string, yes: proc ()) =
+proc showConfirm(a: App, title, text, question: string, yes: proc (), dontAsk: proc () = nil) =
   ## Asks question (text explaining it above) with Yes and Cancel; Yes runs
   ## yes. text may hold paragraphs and "- " bullet points (confirmLayout);
-  ## the window is as tall as they need.
+  ## the window is as tall as they need. With dontAsk, a Don't ask me again
+  ## box beside the buttons: ticked, Yes runs dontAsk too.
   a.menus.close()
   if a.overlay notin {ovNone, ovConfirm}: a.closeDialogs()
   if a.cfmWin == nil:
     (a.cfmWin, a.cfmSk, a.cfmUi) = a.newDialogWindow(title, ivec2(ConfirmWidth, 200))
   else: a.cfmWin.title = title
   (a.cfmText, a.cfmQuestion, a.cfmYes) = (text, question, yes)
+  (a.cfmDontAsk, a.cfmDontAskTicked) = (dontAsk, false)
   let h = confirmLayout(a.cfmUi, text, question, ConfirmWidth.float32).height
   let size = ivec2(ConfirmWidth, ceil(h).int32)
   if a.overlay != ovConfirm or size != a.cfmSize:
@@ -8893,8 +9196,12 @@ proc closeConfirm(a: App) =
 
 proc confirmAnswer(a: App, yes: bool) =
   let act = a.cfmYes
+  let quiet = if a.cfmDontAskTicked: a.cfmDontAsk else: nil
   a.cfmYes = nil
+  a.cfmDontAsk = nil
+  a.cfmDontAskTicked = false
   a.closeConfirm()
+  if yes and quiet != nil: quiet()
   if yes and act != nil: act()
 
 proc askReverseAlways(a: App) =
@@ -11205,10 +11512,11 @@ proc showOverlay(a: App, o: Overlay) =
 
 # --- library ------------------------------------------------------------------
 
-proc setLibraryShown(a: App, shown: bool) =
+proc setLibraryShown(a: App, shown: bool, resize = true) =
   ## Shows or hides the Library panel: under the playlist when that's shown
   ## (the two share its column, the window keeps its size), else as the
   ## column itself, growing or shrinking the window by its width.
+  ## resize false: the window keeps its size either way.
   if a.cfg.showLibrary == shown: return
   a.cfg.showLibrary = shown
   if shown: a.library.activate()
@@ -11217,7 +11525,7 @@ proc setLibraryShown(a: App, shown: bool) =
     a.libArrows = false
     a.libCatKeys = false
     if a.ui.focusId == "lib-search": a.ui.focusId = ""
-  if not a.cfg.showPlaylist:
+  if resize and not a.cfg.showPlaylist:
     let w = int32(a.playlistWidth)
     a.resizeKeepingVideo(ivec2(if shown: w else: -w, 0))
 
@@ -11237,6 +11545,26 @@ proc libraryIndexOf(a: App, name: string): int =
   for i, l in a.cfg.libraries:
     if l.name == name: return i
   -1
+
+proc libGroupFolders(a: App): bool =
+  ## Whether the Library panel lists its files under a header per folder
+  ## (Group by Folder): the library shown's own, or All's.
+  let i = a.libraryIndexOf(a.cfg.libraryShown)
+  if i < 0: return a.cfg.libraryGroupFolders
+  case a.cfg.libraries[i].grouping
+  of lgAsAll: a.cfg.libraryGroupFolders
+  of lgFolders: true
+  of lgFlat: false
+
+proc toggleGroupFolders(a: App) =
+  ## Group by Folder ticked or unticked: for the library shown alone, or for
+  ## All (and the libraries never set apart).
+  let on = not a.libGroupFolders
+  let i = a.libraryIndexOf(a.cfg.libraryShown)
+  if i >= 0: a.cfg.libraries[i].grouping = if on: lgFolders else: lgFlat
+  else: a.cfg.libraryGroupFolders = on
+  a.libReveal = true
+  a.cfg.save()
 
 proc libraryRows(a: App, baseKey: string): seq[int32] =
   ## The files the panel lists: the library shown (or All, every library not
@@ -11549,7 +11877,7 @@ proc refreshLibraryRows(a: App, force = false) =
   ## and tags pour in, now and then (less often while something plays).
   a.syncLibraryShown()
   let ix = a.library
-  let base = &"{a.cfg.libraryShown}\n{a.cfg.libraryFolder}\n{a.cfg.librarySort}\n{a.cfg.libraryGroupFolders}\n" &
+  let base = &"{a.cfg.libraryShown}\n{a.cfg.libraryFolder}\n{a.cfg.librarySort}\n{a.libGroupFolders}\n" &
     &"{a.cfg.librarySortDescending}\n{ix.dropGen}\n{a.cfg.libraries.len}\n" &
     a.cfg.libraries.mapIt(it.name & "|" & $it.hidden & "|" & $it.kind & "|" & it.paths.join("|") &
       "|" & it.exts.join(",")).join("\n")
@@ -11567,7 +11895,7 @@ proc refreshLibraryRows(a: App, force = false) =
   a.libRows = a.libraryRows(base & "\n" & moving)
   a.libDurSeconds = not a.libRows.anyIt(ix.files[it].duration > 60)
   a.libGroups.setLen 0
-  if a.cfg.libraryGroupFolders and a.libRows.len > 0: a.libGroups = ix.groupRows(a.libRows)
+  if a.libGroupFolders and a.libRows.len > 0: a.libGroups = ix.groupRows(a.libRows)
   a.buildLibraryView()
 
 proc libRenameFolds(a: App, tags: Table[string, string]) =
@@ -11909,6 +12237,178 @@ proc libNameAfterItems(a: App, m: MenuNode, li: int, top: string) =
     m.radio(n, checked = chosen == up, action = pick(up))
     inc up
 
+# --- moving files to the trash ------------------------------------------------------
+# Delete on the Library's files (or its menu's Move to Trash): after a
+# question (Ask before moving files to the trash, Options > Libraries) they
+# go to the desktop's trash (trash), as its file manager would move them.
+# ModArchive Music's downloads are deleted outright: they're the cache's.
+# Links, a sheet's tracks and a bank's songs are passed over: no file of
+# their own. The file playing gives way first: the next one plays, as Next
+# goes (ModArchive Music: its next random song), else the player lets it go.
+# Windows can't move a file mpv still has open: it waits for mpv to let go.
+# Once gone, the files' entries leave every playlist and the queue, and the
+# Library walks their folders again.
+
+const TrashTries = 5  ## Windows: the times one still held open is tried, a second apart
+
+proc trashBin(): string =
+  when defined(windows): "Recycle Bin" else: "trash"
+
+proc trashable(path: string): bool =
+  ## A file of its own on disk: not a link, a sheet's track or a bank's song.
+  path.len > 0 and not path.contains("://") and not path.isCueEntry and not path.isSubsongEntry
+
+proc trashHeld(a: App): string =
+  ## The file on disk the player has open, "" for none.
+  let p = a.player.path
+  if p.contains("://"): "" else: p.vgmFile
+
+proc leaveFiles(a: App, files: HashSet[string]) =
+  ## The player off the files: the next file plays, as Next goes, until one
+  ## of them no longer plays; when Next goes nowhere new, the player lets go.
+  var seen: HashSet[string]
+  while a.trashHeld in files:
+    let was = a.player.path
+    seen.incl was
+    a.navigate(1)
+    if a.player.path == was or a.player.path in seen:
+      # The player lets go, the playlists as they are (Close would empty the Default one).
+      a.handoffOff()
+      a.clearLoopMarks()
+      a.player.close()
+      a.preview.forget()
+      a.inPlaying: a.plIndex = -1
+      a.tabPlaying = -1
+      a.updateTitle()
+      return
+
+proc dropGone(a: App, gone: seq[string]) =
+  ## The files gone: their entries leave every playlist (one undo step in
+  ## each) and the queue; the Library walks their folders again.
+  let files = gone.toHashSet
+  for i in 0 ..< a.tabs.len:
+    var idx: seq[int]
+    for j, e in a.tabEntries(i):
+      if e.vgmFile in files: idx.add j
+    if idx.len > 0:
+      a.inTab(i): a.removeEntries(idx, "Move to " & trashBin() & ":")
+  a.queue.keepItIf(it.path.vgmFile notin files)
+  for f in gone:
+    a.mediaInfo.del f
+    a.libSel.excl f
+  var walked: HashSet[string]
+  for l in a.cfg.libraries:
+    for root in l.paths:
+      if root notin walked and gone.anyIt(it.under(root.normPath)):
+        walked.incl root
+        a.library.walkAgain(root)
+
+proc trashFinished(a: App, gone, left: seq[string], error: string, outright: bool) =
+  ## Files gone (dropGone) and left, on the OSD.
+  if gone.len == 0 and left.len == 0: return
+  a.dropGone(gone)
+  proc named(fs: seq[string]): string =
+    if fs.len == 1: fs[0].extractFilename else: countLabel(fs.len, "file")
+  if left.len > 0:
+    a.osd("Couldn't " & (if outright: "delete " else: "move ") & named(left) &
+      (if outright: "" else: " to the " & trashBin()) & (if error.len > 0: ": " & error else: ""),
+      OsdError)
+  elif outright: a.osd("Deleted " & named(gone), 3)
+  else: a.osd("Moved " & named(gone) & " to the " & trashBin(), 3)
+
+proc trashTick(a: App) =
+  ## Every iteration: the trash's answers, and the files waiting, each once
+  ## its time comes and the player has let go of it (Windows).
+  var k = 0
+  while k < a.trashJobs.len:
+    let j = a.trashJobs[k]
+    if trash.poll(j):
+      a.trashJobs.delete(k)
+      a.trashFinished(j.gone, j.left, j.error, outright = false)
+    else: inc k
+  if a.trashWait.len == 0: return
+  let held = a.trashHeld
+  let t = now()
+  var due, keep: typeof(a.trashWait)
+  for x in a.trashWait:
+    if t < x.at or (defined(windows) and x.path == held): keep.add x else: due.add x
+  a.trashWait = keep
+  for outright in [true, false]:
+    let these = due.filterIt(it.outright == outright)
+    if these.len == 0: continue
+    var gone, left: seq[string]
+    var error = ""
+    if outright:
+      for x in these:
+        modarchive.forget(x.path)
+        if fileExists(x.path): left.add x.path else: gone.add x.path
+    else:
+      let j = trash.trashFiles(these.mapIt(it.path))
+      if not trash.poll(j):  # under way (Linux)
+        a.trashJobs.add j
+        continue
+      (gone, left, error) = (j.gone, j.left, j.error)
+    when defined(windows):
+      # mpv may hold one open a moment longer: tried again, a second apart
+      # (not when the Recycle Bin's own question was turned down).
+      if error != "cancelled":
+        var still: seq[string]
+        for x in these:
+          if x.path notin left: continue
+          if x.tries + 1 < TrashTries: a.trashWait.add (x.path, outright, t + 1.0, x.tries + 1)
+          else: still.add x.path
+        left = still
+    a.trashFinished(gone, left, error, outright)
+
+proc trashLibrary(a: App, files: seq[string]) =
+  ## The files go: the player off them first, then each once it's let go.
+  if files.len == 0 or a.editLocked: return
+  let held = a.trashHeld
+  a.leaveFiles(files.toHashSet)
+  let t = now()
+  for f in files:
+    if a.trashWait.anyIt(it.path == f): continue
+    # Windows: a second for mpv to close the one it had open.
+    let at = if defined(windows) and f == held: t + 1.0 else: t
+    a.trashWait.add (f, modarchive.moduleIdOf(f) > 0, at, 0)
+  a.trashTick()
+
+proc libAskTrash(a: App) =
+  ## Delete in the Library: its selected files go to the trash, asked first
+  ## (unless Don't ask me again was ticked).
+  let sel = a.libSelectedPaths
+  let files = sel.filterIt(it.trashable)
+  if files.len == 0:
+    if sel.len > 0: a.osd("Nothing to delete: a sheet's track or a bank's song isn't a file of its own", 3)
+    return
+  if a.editLocked: return
+  let go = proc () = a.trashLibrary(files)
+  if not a.cfg.libraryAskTrash:
+    go()
+    return
+  let one = files.len == 1
+  let cached = files.countIt(modarchive.moduleIdOf(it) > 0)
+  var text = (if one: "This deletes a file from the disk, not an entry from a playlist:"
+              else: "This deletes files from the disk, not entries from a playlist:") & "\n"
+  const Shown = 6
+  let listed = if files.len > Shown: Shown - 1 else: files.len
+  for f in files[0 ..< listed]: text.add "\n- " & f.extractFilename
+  if listed < files.len: text.add "\n- and " & countLabel(files.len - listed, "more file")
+  if cached < files.len:
+    text.add "\n\n" & (if one: "It goes to the " & trashBin() & ", where it can be restored from."
+      else: "They go to the " & trashBin() & ", where they can be restored from.")
+  if cached > 0:
+    text.add "\n\n" & (if one: "ModArchive Music downloaded it: it's deleted for good."
+      elif cached == files.len: "ModArchive Music downloaded them: they're deleted for good."
+      else: countLabel(cached, "song") & " of them, downloaded by ModArchive Music, " &
+        (if cached == 1: "is" else: "are") & " deleted for good.")
+  text.add "\n\n" & (if one: "Its entries leave every playlist." else: "Their entries leave every playlist.")
+  a.showConfirm("Delete Files", text,
+    if one: "Delete this file?" else: "Delete these " & $files.len & " files?", go,
+    dontAsk = proc () =
+      a.cfg.libraryAskTrash = false
+      a.cfg.save())
+
 proc libraryMenu(a: App): MenuNode =
   ## The Library panel's right-click menus: a library's, the blank space
   ## under them, the files', the column headers'.
@@ -11976,6 +12476,9 @@ proc libraryMenu(a: App): MenuNode =
       a.osd(if sel.len == 1: "Copied the path" else: "Copied " & $sel.len & " paths"))
     if sel.len > 0: a.libReplayGainSub(m, sel)
     m.sep()
+    m.item(if a.cfg.libraryAskTrash: "Delete..." else: "Delete", a.cfg.keyText(kaRemoveFromPlaylist),
+      enabled = sel.anyIt(it.trashable) and not a.playlistLocked, action = proc () = a.libAskTrash())
+    m.sep()
     m.item("Select All", "Ctrl+A", enabled = a.libView.anyIt(it >= 0), action = proc () =
       a.libSelectShown())
     m.item("Rescan", enabled = a.cfg.libraries.len > 0, action = proc () = a.library.rescan())
@@ -12004,10 +12507,8 @@ proc libraryMenu(a: App): MenuNode =
       a.cfg.libraryColumnWidths.clear()
       a.cfg.save())
     m.sep()
-    m.check("Group by Folder", checked = a.cfg.libraryGroupFolders, action = proc () =
-      a.cfg.libraryGroupFolders = not a.cfg.libraryGroupFolders
-      a.libReveal = true
-      a.cfg.save())
+    m.check("Group by Folder", checked = a.libGroupFolders, action = proc () =
+      a.toggleGroupFolders())
     if a.libGroups.len > 0: a.libGroupItems(m)
   m
 
@@ -12218,7 +12719,7 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
     a.ask(dkOpenFile, "subtitle", "Load Subtitle", exts = @SubtitleExtensions,
       filterName = "Subtitles"))
   loadTrack.item("Audio File...", k(kaLoadAudio), action = proc () =
-    a.ask(dkOpenFile, "audio", "Load Audio Track", exts = @MediaExtensions,
+    a.ask(dkOpenFile, "audio", "Load Audio Track", exts = mediaExtensions(),
       filterName = "Audio files"))
   file.sep()
   file.item("Properties", k(kaProperties), enabled = loaded, action = proc () = a.showOverlay(ovProperties))
@@ -12945,11 +13446,8 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
       pl.sep()
     else:
       pl.item("Add Media File...", enabled = edit, action = proc () =
-        a.ask(dkOpenFiles, "pladd", "Add Media File", exts = @MediaExtensions & "cue",
-          filterName = "Media files",
-          extraFilters = @[("Tracker modules", @TrackerExtensions),
-                           ("MIDI files", @MidiExtensions), ("Game audio", @VgmExtensions),
-                           ("Cue sheets", @["cue"])]))
+        a.ask(dkOpenFiles, "pladd", "Add Media File", exts = mediaExtensions() & "cue",
+          filterName = "Media files", extraFilters = mediaFilters()))
       replayGainSub()
       pl.sep()
     pl.item("Remove From List", k(kaRemoveFromPlaylist), enabled = hasSel and edit, action = proc () =
@@ -13078,10 +13576,14 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
     # A header over each run of entries whose pattern reads the same, as
     # foobar2000 groups them; the pattern is in Options > Player > Playlists.
     cols.sep()
-    cols.check("Show groups", checked = a.cfg.playlistGroups, action = proc () =
-      a.cfg.playlistGroups = not a.cfg.playlistGroups
+    cols.check("Show groups", checked = a.plShowGroups, action = proc () =
       a.plReveal = true  # the selection stays in view as the rows move
-      a.cfg.save())
+      if a.ownGroups:
+        a.tabs[a.tabView].groups = not a.tabs[a.tabView].groups
+        a.savePlaylistStore()
+      else:
+        a.cfg.playlistGroups = not a.cfg.playlistGroups
+        a.cfg.save())
     cols.item("Grouping pattern...", action = proc () =
       a.showOverlay(ovOptions)
       a.optionsDlg.selectPage(a.optUi, opPlaylists)
@@ -13097,6 +13599,15 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
         let t = addr a.tabs[a.tabView]
         if own: (t.columns, t.columnWidths, t.columnOrder) = (newSeq[PlaylistField](), initTable[string, float](), newSeq[PlaylistField]())
         else: (t.columns, t.columnWidths, t.columnOrder) = (a.cfg.playlistColumns, a.cfg.playlistColumnWidths, a.cfg.playlistColumnOrder)
+        a.savePlaylistStore())
+    # Its own Show groups, starting as the shared one is; unchecked, the
+    # shared one again. The grouping pattern stays the shared one.
+    let ownG = a.ownGroups
+    cols.check("Override groups for this playlist", checked = ownG,
+      enabled = a.tabView in 0 ..< a.tabs.len, action = proc () =
+        let t = addr a.tabs[a.tabView]
+        (t.ownGroups, t.groups) = (not ownG, if ownG: false else: a.cfg.playlistGroups)
+        a.plReveal = true
         a.savePlaylistStore())
     (root, cols)
 
@@ -13997,7 +14508,7 @@ proc runAction(a: App, act: KeyAction) =
         filterName = "Subtitles")
   of kaLoadAudio:
     if a.player.loaded:
-      a.ask(dkOpenFile, "audio", "Load Audio Track", exts = @MediaExtensions,
+      a.ask(dkOpenFile, "audio", "Load Audio Track", exts = mediaExtensions(),
         filterName = "Audio files")
   of kaOpenClipboard: a.openFromClipboard()
   of kaCopyClipboard: a.copyToClipboard()
@@ -14041,10 +14552,15 @@ proc runAction(a: App, act: KeyAction) =
   of kaPrevFile: a.navigate(-1)
   of kaAddBookmark: a.addBookmark(a.player.timePos)
   of kaRemoveFromPlaylist:
-    # A clicked playlist keeps the key; otherwise a bookmark right here goes first.
-    let i = if a.plFocused and a.cfg.showPlaylist: -1 else: a.bookmarkHere()
-    if i >= 0: a.removeBookmark(a.fileBookmarks[i].time)
-    elif a.cfg.showPlaylist: a.removeSelected()
+    # The Library's files deletes its selection's files (its libraries'
+    # column, nothing); a clicked playlist keeps the key; otherwise a
+    # bookmark right here goes first.
+    if a.libFocused and a.cfg.showLibrary:
+      if not a.libCatKeys: a.libAskTrash()
+    else:
+      let i = if a.plFocused and a.cfg.showPlaylist: -1 else: a.bookmarkHere()
+      if i >= 0: a.removeBookmark(a.fileBookmarks[i].time)
+      elif a.cfg.showPlaylist: a.removeSelected()
   of kaSubTopLeft .. kaSubBottomRight:
     # The numpad as a 3x3 grid.
     let i = act.ord - kaSubTopLeft.ord
@@ -16439,7 +16955,9 @@ proc modifierHints(a: App): seq[seq[KeyHint]] =
     if a.cfg.showLibrary and a.libRows.len > 0: mouse.add ("LMB", "Select Library Range")
     if a.cfg.showLibrary: mouse.add ("LMB", "Toggle Library Folder With Subfolders")
     if plShown and a.tabs.len > 1: mouse.add ("Drag", "Move Entries To A Tab")
-    if a.sideShown: mouse.add ("Drag", "Window Edge: Swap Video / Playlist Sizing")
+    if a.sideShown:
+      mouse.add ("Drag", if a.player.hasRealVideo: "Window Edge: Size Video Instead Of Playlist"
+                         else: "Window Edge: Swap Video / Playlist Sizing")
   # Mouse shortcuts lead the bar, before any key group.
   if mouse.len > 0: result.insert(mouse, 0)
 
@@ -17038,7 +17556,7 @@ proc buildPlaylistView(a: App) =
   a.plLines.setLen 0
   a.plLineOf.setLen 0
   a.plGroups.setLen 0
-  if not a.cfg.playlistGroups or a.playlist.len == 0: return
+  if not a.plShowGroups or a.playlist.len == 0: return
   let pattern = if a.cfg.playlistGroupPattern.strip.len > 0: a.cfg.playlistGroupPattern
                 else: DefaultGroupPattern
   if pattern != a.plGroupPattern:
@@ -17966,7 +18484,7 @@ proc pollLibrary(a: App) =
   ## Follows the libraries as set (Options edits them live), tells the
   ## workers whether something plays, and takes in what they found.
   let ix = a.library
-  if a.cfg.libraries != a.libConfigured:
+  if not sameScan(a.cfg.libraries, a.libConfigured):
     a.libConfigured = a.cfg.libraries
     ix.configure(a.cfg.libraries)
   let p = a.player
@@ -19661,7 +20179,7 @@ proc libAskFolder(a: App, purpose, title: string) =
 proc libAskFiles(a: App, purpose, title: string) =
   let start = a.optionsDlg.libItemPath(a.cfg)
   let lib = a.optionsDlg.selectedLibrary(a.cfg)
-  let exts = if lib >= 0: a.cfg.libraries[lib].libraryExts else: MediaExtensions
+  let exts = if lib >= 0: a.cfg.libraries[lib].libraryExts else: mediaExtensions()
   let dir = a.libStartDir(start)
   a.ask(if purpose == "libchange": dkOpenFile else: dkOpenFiles, purpose, title, dir,
     exts = exts, filterName = "Media files")
@@ -20150,6 +20668,8 @@ proc renderConfirm(a: App, shot: string) =
   let br = rect(W - 16 - bw, H - 44, bw, 28)
   let yes = ui.textButton("cfm-yes", br, "Yes", primary = true)
   let cancel = ui.textButton("cfm-cancel", rect(br.x - bw - 8, br.y, bw, br.h), "Cancel")
+  if a.cfmDontAsk != nil:
+    discard ui.checkbox("cfm-dontask", vec2(16, br.y + 3), "Don't ask me again", a.cfmDontAskTicked)
   ui.drawTooltip()
   a.cfmSk.endUi()
   ui.endFrame()
@@ -20858,7 +21378,7 @@ proc renderPick(a: App, shot: string) =
   of paAddFiles:
     let d = a.pickDlg
     a.ask(dkOpenFiles, "pickfiles", d.cmd.title & ": " & d.rows[d.addRow].name,
-      exts = @MediaExtensions, filterName = "Media files")
+      exts = mediaExtensions(), filterName = "Media files")
   of paRun:
     if a.dialog != nil and a.dialog.purpose == "pickpath": return  # its path is still to come
     let d = a.pickDlg
@@ -21091,6 +21611,7 @@ proc shortcutColumns(a: App): array[2, seq[ShortcutGroup]] =
       ("Extend the selection", "Shift+Up / Down"),
       ("Play the selected files", "Enter"),
       ("Play the selected files in a new player", "Shift+Enter"),
+      ("Delete the selected files (to the trash, asked first)", "Delete"),
       ("Select all files", "Ctrl+A"),
       ("Search the libraries", "Ctrl+F"),
       ("Jump to the file whose name begins with what's typed", "Type"),
@@ -21217,6 +21738,8 @@ proc shortcutColumns(a: App): array[2, seq[ShortcutGroup]] =
       ("Resize window (compact mode)", "Drag window edge"),
       ("Resize window: right edge sizes the playlist, left edge the video", "Drag window side edge"),
       ("Resize window: right edge sizes the video, left edge the playlist", "Shift+Drag window side edge"),
+      ("Resize window with a video: either edge sizes the playlist (closes it at its narrowest)", "Drag window side edge"),
+      ("Resize window with a video: either edge sizes the video", "Shift+Drag window side edge"),
       ("Quick cover (music, video track off)", "Drop picture on video"),
       ("Run window file list: select several / a range", "Ctrl+Click / Shift+Click"),
       ("Run window file list: move the selected files", "Drag them"),
@@ -21397,6 +21920,9 @@ proc frame(a: App) =
   let W = ui.size.x
   let H = ui.size.y
   let plW = if a.sideShown: min(a.playlistWidth, W) else: 0
+  # A window edge's drag narrowing the column past its narrowest slides it
+  # under the window's right edge (videoEdgeFlex): the part of it shown.
+  let plShownW = if fs: plW else: plW - min(a.sideCut, plW)
   # The subtitle editor and the run log under it span the window's width
   # under the menu bar (in full screen, over the top of the video).
   let seH = if a.cfg.showSubEditor: min(a.subEditorHeight, max(0'f32, H - menuH - bottomH)) else: 0
@@ -21407,7 +21933,7 @@ proc frame(a: App) =
   let top = menuH + topH
   let videoArea =
     if fs: rect(0, 0, W, H)
-    else: rect(0, top, max(0'f32, W - plW), max(0'f32, H - top - bottomH))
+    else: rect(0, top, max(0'f32, W - plShownW), max(0'f32, H - top - bottomH))
   a.videoRect = videoArea
   let revealZone = H - bottomH - 48
   let mouseIn = ui.fakeMouse.x >= 0 or w.mouseInside
@@ -21420,7 +21946,7 @@ proc frame(a: App) =
   # either alone.
   let sideRect =
     if fs: rect(W - plW, topH, plW, (if bottomVisible: H - bottomH else: H) - topH)
-    else: rect(W - plW, top, plW, H - top - bottomH)
+    else: rect(W - plShownW, top, plW, H - top - bottomH)
   let both = a.cfg.showPlaylist and a.cfg.showLibrary
   let libH =
     if both: clamp(round(a.cfg.libraryHeight).float32, min(LibraryMinH, sideRect.h / 2),
@@ -21890,7 +22416,8 @@ proc runScriptStep(a: App, st: ScriptStep) =
   of "coldump":  # the shown playlist's columns and widths, its own or shared, and the shared ones
     stderr.writeLine "columns ", (if a.ownColumns: "own " else: "shared "), $a.plColumns, " ",
       $a.plColumnWidths, " order=", $columnOrder(a.plColumnOrder, a.plColumns),
-      " shared=", $a.cfg.playlistColumns, " ", $a.cfg.playlistColumnWidths
+      " shared=", $a.cfg.playlistColumns, " ", $a.cfg.playlistColumnWidths,
+      (if a.ownGroups: " owngroups=" else: " groups="), a.plShowGroups, " sharedgroups=", a.cfg.playlistGroups
   of "sbaction":  # the seek bar menu's item by label (opened by sbctx first)
     a.ctxMenu = cmSeekBar
     let n = a.buildMenu().context
@@ -21959,9 +22486,12 @@ proc runScriptStep(a: App, st: ScriptStep) =
     let s = a.scratchTab
     stderr.writeLine "plugins on=", $a.pluginsOn.mapIt(it.id), " modarc playing=", m.playing,
       " want=", m.want, " fetching=", modarchive.running(m.job), " pick=", modarchive.running(m.pick), " ready=", m.ready.id, ":", m.ready.file,
-      " failures=", m.failures, " default=", $a.tabEntries(s).mapIt(it.extractFilename),
+      " failures=", m.failures, " measuring=", $m.measuring.mapIt(it.module.file & (if it.pick: "(pick)" else: "")),
+      " rg=", (if m.rg == nil: "-" elif m.rg.done: "done" else: "running"), " rgOn=", a.cfg.modArcReplayGain,
+      " default=", $a.tabEntries(s).mapIt(it.extractFilename),
       " playingTab=", a.tabPlaying, " scratch=", s, " entry=", a.playingEntry.extractFilename,
       " t=", a.player.timePos.formatFloat(ffDecimal, 1), "/", a.player.duration.formatFloat(ffDecimal, 1)
+  of "plugtoggle": a.togglePlugin(arg)  # id: as its checkbox in View > Plugins... does
   of "vgmdump":  # the file playing as a game audio stream (vgmstream) or not
     let p = a.player
     stderr.writeLine "vgm path=", p.path.extractFilename, " source=", p.source, " duration=",
@@ -21999,6 +22529,7 @@ proc runScriptStep(a: App, st: ScriptStep) =
     stderr.writeLine "librows ", $a.libRows[0 ..< min(a.libRows.len, 30)].mapIt(
       ix.files[it].path.extractFilename & (if ix.files[it].probed: "" else: "?"))
     stderr.writeLine "libcols ", $a.cfg.libraryColumns, " ", $a.cfg.libraryColumnWidths,
+      " grouped=", a.libGroupFolders,
       " groups=", $a.libGroups, " searching=", a.libSearchOn, " collapsed=", $a.libFolds,
       " saved=", a.cfg.libraryCollapsed.len
     stderr.writeLine "libsel ", $a.libSelectedPaths.mapIt(it.extractFilename), " cursor=",
@@ -22150,6 +22681,7 @@ proc runScriptStep(a: App, st: ScriptStep) =
       let f = a.optionsDlg.fit[pg]
       stderr.writeLine "optfit ", pg, " ", int(f.content), " / ", int(f.room),
         (if f.content > f.room + 0.5: " OVERFLOW" else: "")
+  of "optfind": a.optionsDlg.find = arg  # the Options search bar's text
   of "optpage":
     a.ensureOptionsWindow()
     for p in OptionsPage:
@@ -22432,6 +22964,11 @@ proc runScriptStep(a: App, st: ScriptStep) =
     stderr.writeLine "confirm overlay=", a.overlay, " question=", a.cfmQuestion,
       " reverse=", a.cfg.reversePlayback, " always=", a.cfg.reversePlaybackAlways
   of "cfmanswer": a.confirmAnswer(arg == "yes")  # yes or cancel, as clicking its button
+  of "cfmtick": a.cfmDontAskTicked = true  # its Don't ask me again box ticked
+  of "cfmtext": stderr.writeLine "confirm text=", a.cfmText.replace("\n", " | "), " dontask=", a.cfmDontAsk != nil
+  of "libfocus": a.focusPanel(psFiles)  # the Library's files list takes the keys, as clicking it
+  of "trashdump": stderr.writeLine "trash wait=", $a.trashWait.mapIt(it.path.extractFilename),
+    " jobs=", a.trashJobs.len, " ask=", a.cfg.libraryAskTrash
   of "embdump":
     stderr.writeLine "embed mode=", a.embMode, " overlay=", a.overlay, " msg=", a.embMsg,
       " status=", a.mkvStatus, " exe=", findMkvpropedit(a.cfg.mkvpropedit), " marks=", a.fileBookmarks.len,
@@ -22583,6 +23120,9 @@ proc main() =
     cmdDlg: newCmdDialog(), pickDlg: newPickDialog(), tkCorrection: true)
   crashlog.snapshot = proc (): string = a.crashState
   a.cfg = loadConfig()
+  # Game Audio as left (a plugin), before any path is looked at.
+  setGameAudioOn(a.cfg.pluginOn("gameaudio"))
+  a.cfg.followPlugins()  # the plugins' types in Options > Formats
   a.loadPlugins()
   # Enable reverse playback starts off, whatever the last session left,
   # unless its Always is on.
@@ -22966,6 +23506,7 @@ proc main() =
     a.queueGapless()
     a.handleEof()
     a.tickPlugins()
+    a.trashTick()
     a.settleEnd()
     # Re-checked every iteration while unfocused, so menus opened or kept
     # open after the focus left still close. The grace period also counts

@@ -211,11 +211,12 @@ proc extOf*(path: string): string =
   path.splitFile.ext.toLowerAscii.strip(chars = {'.'})
 
 proc libraryExts*(l: Library): seq[string] =
-  ## The file types a library lists.
+  ## The file types a library lists (game audio while its plugin is on; a
+  ## library of chosen types keeps them all).
   case l.kind
-  of lkAudio: @AudioExtensions & @TrackerExtensions & @MidiExtensions & GameAudioExtensions
+  of lkAudio: @AudioExtensions & @TrackerExtensions & @MidiExtensions & gameAudioExtensions()
   of lkVideo: @VideoExtensions
-  of lkAll: MediaExtensions
+  of lkAll: mediaExtensions()
   of lkCustom: l.exts
 
 # --- worker threads ------------------------------------------------------------
@@ -621,6 +622,12 @@ proc walkRoot(ix: LibIndex, root: string) =
       if f.path.under(root): inc r.expected
   r.state = rsScanning
   ix.enqueue Job(kind: jkWalk, path: root, exts: ix.exts, gen: ix.walkGen, walk: r.walked)
+
+proc walkAgain*(ix: LibIndex, path: string) =
+  ## A listed folder walked again (files were added to it), while the index
+  ## is in use.
+  let n = path.normPath
+  if ix.active and n in ix.roots: ix.walkRoot(n)
 
 proc rescan*(ix: LibIndex) =
   ## Walks every library path again.
