@@ -129,6 +129,7 @@ type
     showRunLog*: bool = false
     plugins*: Table[string, bool]  # View > Plugins...: on or off by plugin id; not there: its default
     modArcReplayGain*: bool = false  # ModArchive Music: each song's ReplayGain analyzed and applied before it plays
+    modArcKeepDefault*: bool = true  # ModArchive Music: off, Play turned on or a modarchive.org link dropped empties the Default playlist first
     modArcRadio*: bool = false     # ModArchive Music's Play as last turned on or off: on, a song of it
                                    # playing again (Play after a restart) turns it back on
     showSubEditor*: bool = false

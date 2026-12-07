@@ -36,6 +36,7 @@ import std/[os, osproc, strutils, strformat, sequtils, algorithm, sets, tables, 
 from std/unicode import Rune, `$`
 import zippy/ziparchives
 import m2c
+from tracker import moduleDate
 
 const
   Site* = "https://modarchive.org/"
@@ -289,6 +290,12 @@ proc parseModulePage*(html: string, id: int): ModuleInfo =
 
 # --- keeping -----------------------------------------------------------------------
 
+proc dateOf(path: string, info: ModuleInfo): string =
+  ## The song's Date: the one the module itself holds (moduleDate), else
+  ## the day it was uploaded to the archive; "" for neither.
+  result = moduleDate(path)
+  if result.len == 0: result = info.uploaded
+
 proc keepInfo(path: string, id: int, info: ModuleInfo) =
   ## The module's id and what its page says, into its .m2c; a field there
   ## already (edited in Properties, or cleared) stays as it is.
@@ -301,6 +308,8 @@ proc keepInfo(path: string, id: int, info: ModuleInfo) =
   if info.title.len > 0: put("TITLE", @[info.title])
   put("ARTIST", info.artists)
   if info.genre.len > 0: put("GENRE", @[info.genre])
+  let date = dateOf(path, info)
+  if date.len > 0: put("DATE", @[date])
   discard writeSide(path, tags, side.cleared)
   known[path] = id
 
@@ -345,6 +354,35 @@ proc moveKept(path, dir: string): string =
   known.del path
   if id > 0: known[dest] = id
   dest
+
+proc refreshInfo*(path: string, id: int, info: ModuleInfo, move: bool): tuple[path, error: string] =
+  ## Refresh Tags from ModArchive: what the module's page says goes over
+  ## its .m2c's title, artists, genre, day uploaded and Date (dateOf), a
+  ## field the page has none for staying as it is; the rest (ReplayGain...)
+  ## stays. With `move`, a kept song whose year changed moves to its folder
+  ## (moveKept). Its path then, and "" or why its .m2c couldn't be written.
+  let side = readSide(path)
+  var tags = side.tags
+  var cleared = side.cleared
+  template put(k: string, vs: seq[string]) =
+    if vs.len > 0:
+      tags[k] = vs
+      cleared.keepItIf(it != k)
+  tags[IdField] = @[$id]
+  put(UploadedField, (if info.uploaded.len > 0: @[info.uploaded] else: @[]))
+  put("TITLE", (if info.title.len > 0: @[info.title] else: @[]))
+  put("ARTIST", info.artists)
+  put("GENRE", (if info.genre.len > 0: @[info.genre] else: @[]))
+  let date = dateOf(path, info)
+  put("DATE", (if date.len > 0: @[date] else: @[]))
+  result.path = path
+  result.error = writeSide(path, tags, cleared)
+  known[path] = id
+  if result.error.len == 0 and move and path.parentDir.parentDir == cacheRoot() and
+     path.parentDir.extractFilename != yearOf(path):
+    let dir = path.parentDir
+    result.path = moveKept(path, cacheRoot() / yearOf(path))
+    if result.path != path: dropEmpty(dir)
 
 proc forget*(path: string) =
   ## A module kept goes, its .m2c with it.

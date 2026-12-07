@@ -139,6 +139,23 @@ proc openModule*(data: string): Module =
     api.ignoreErrors, nil, err.addr, msg.addr, nil)
   if msg != nil: api.freeString(msg)
 
+proc moduleDate*(path: string): string =
+  ## The date the module itself holds (libopenmpt's "date": when it was last
+  ## saved, as the tracker kept it; IT and MPTM mostly), as YYYY-MM-DD; ""
+  ## for none, or without libopenmpt.
+  if not loadApi(): return
+  var data: string
+  try: data = readFile(path)
+  except IOError, OSError: return
+  let m = openModule(data)
+  if m == nil: return
+  defer: api.destroy(m)
+  let d = take(api.metadata(m, "date")).strip
+  if d.len >= 10 and d[0 ..< 4].allCharsInSet(Digits) and d[4] == '-' and d[7] == '-':
+    d[0 ..< 10]
+  elif d.len >= 4 and d[0 ..< 4].allCharsInSet(Digits): d
+  else: ""
+
 proc openTracker*(path: string): TrackerSong =
   ## The module at path, nil when libopenmpt is missing or can't read it.
   if not loadApi(): return nil
