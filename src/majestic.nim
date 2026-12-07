@@ -12650,17 +12650,15 @@ proc replayGainItems(a: App, m: MenuNode, rg: ReplayGain, read: bool) =
   ## Settings submenu: the gains, clipping and the Options page.
   let c = a.cfg
   if read:
+    # Values only (no peaks), keeping the menu narrow.
     if rg.known:
-      m.item("Track Gain", &"{fmtDb(rg.trackGain, 2)}  (peak {rg.trackPeak:.3f})")
-      if rg.albumGain != rg.trackGain or rg.albumPeak != rg.trackPeak:
-        m.item("Album Gain", &"{fmtDb(rg.albumGain, 2)}  (peak {rg.albumPeak:.3f})")
-      else:
-        m.item("Album Gain", "same as track")
-      m.item("Applied", if c.replayGain == rgOff: "none (off)"
+      m.item("Track Gain", fmtDb(rg.trackGain, 2))
+      m.item("Album Gain", fmtDb(rg.albumGain, 2))
+      m.item("Applied", if c.replayGain == rgOff: "none"
         else: fmtDb(rg.applied(c.replayGain == rgAlbum, c.replayGainPreamp, c.replayGainNoClip), 2))
     else:
-      m.item("No ReplayGain Values", if c.replayGain == rgOff: ""
-        else: fmtDb(c.replayGainFallback) & " applied")
+      m.item("No ReplayGain Values")
+      m.item("Applied", if c.replayGain == rgOff: "none" else: fmtDb(c.replayGainFallback))
     m.markContextual()
     m.sep()
   let setMode = proc (x: ReplayGainMode) =

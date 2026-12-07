@@ -254,16 +254,19 @@ proc popupSize(ui: Ui, node: MenuNode): Vec2 =
       w += col.width
       rowsN = max(rowsN, col.children.len + 1)
     return vec2(w, ceil(8 + rowsN.float32 * MenuRowHeight))
-  var labelW, scW = 0'f32
+  # As wide as its widest row: a label and its own shortcut (right-aligned),
+  # so a long shortcut sits beside a short label, not after the longest one.
+  var rowW = 0'f32
   var h = 8'f32
   for c in node.children:
     if c.kind == mkSeparator:
       h += MenuSeparatorHeight
     else:
-      labelW = max(labelW, ui.textSize(c.label).x)
-      if c.shortcut.len > 0: scW = max(scW, ui.textSize(c.shortcut).x)
+      var cw = ui.textSize(c.label).x
+      if c.shortcut.len > 0: cw += shortcutGap + ui.textSize(c.shortcut).x
+      rowW = max(rowW, cw)
       h += MenuRowHeight
-  let w = checkW + labelW + (if scW > 0: shortcutGap + scW else: 0) + arrowW + padX
+  let w = checkW + rowW + arrowW + padX
   vec2(ceil(max(w, 160)), ceil(h))
 
 proc removeRect(row: Rect): Rect =
