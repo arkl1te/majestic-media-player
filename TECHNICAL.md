@@ -285,9 +285,9 @@ it held, to commit.
   file menus when the selection has such files, is contextual (purple, `markContextual`) like
   every menu item that is there only for what's open or picked; it drops those files' times; forgetting the file playing sets
   `App.forgotPath`, which keeps `savePosition` from remembering it again until it's opened anew.
-  Files no longer than Options' "Only files over (minutes)" (`rememberTimeLimit`,
-  `rememberTimeMinutes`, on at 10 minutes) are never remembered, so skimming songs leaves
-  nothing behind. Times saved before that limit are ignored once the file's length is known
+  Files no longer than Options' "Only files over (seconds)" (`rememberTimeLimit`,
+  `rememberTimeSeconds`, on at 600 seconds; an older config's `rememberTimeMinutes` carries
+  over) are never remembered, so skimming songs leaves nothing behind. Times saved before that limit are ignored once the file's length is known
   (`rememberedTime`, from `knownLength`: the file playing, probes, the media cache, the
   Library). A file whose length is found only as it opens is loaded with `Player.resumed`;
   the `on_preloaded` hook then drops its start (`file-local-options/start`) when it's too

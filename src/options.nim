@@ -271,7 +271,7 @@ proc pageChanged(p: OptionsPage, c, before: Config): bool =
   template differs(field: untyped): bool = c.field != before.field
   case p
   of opPlayer: differs(autoFitWindow) or differs(openMode) or
-    differs(rememberTime) or differs(rememberTimeLimit) or differs(rememberTimeMinutes) or
+    differs(rememberTime) or differs(rememberTimeLimit) or differs(rememberTimeSeconds) or
     differs(rememberTransform) or differs(rememberWindowPos) or differs(rememberWindowSize)
   of opInterface: differs(osdScale) or differs(osdScaleByWindow) or differs(osdTimestamp) or
     differs(showFrames) or differs(showMillis) or differs(showRemaining) or
@@ -496,19 +496,21 @@ proc button(ui: Ui, id, label: string, r: Rect, enabled: bool): bool =
   ui.textIn(label, r, colTextDisabled, h = CenterAlign)
 
 proc toggleNumberRow(ui: Ui, p: var Pane, id, label: string, on: var bool,
-                     value: var int, step, lo, hi: int) =
-  ## A checkbox turning a limit on, its number beside it.
+                     value: var int, step, lo, hi: int, indent = 0'f32) =
+  ## A checkbox turning a limit on, its number beside it; indent moves the
+  ## checkbox under the option it belongs to, the number staying in line.
   if not ui.show(p, label, $value): return
-  discard ui.checkbox(id, vec2(p.x + 8, p.y + 2), label, on)
+  discard ui.checkbox(id, vec2(p.x + 8 + indent, p.y + 2), label, on)
   var v = value.float
-  discard ui.numberField(id & "-n", rect(p.x + 8 + LabelW, p.y, 150, 26), v,
+  let fx = max(p.x + 8 + LabelW, p.x + 8 + indent + 24 + ui.textSize(label).x + 12)
+  discard ui.numberField(id & "-n", rect(fx, p.y, 150, 26), v,
     step.float, lo.float, hi.float)
   value = clamp(int(round(v)), lo, hi)
   p.y += Row + 4
 
-proc hint(ui: Ui, p: var Pane, s: string) =
+proc hint(ui: Ui, p: var Pane, s: string, indent = 0'f32) =
   if not p.follows: return
-  ui.textIn(s, rect(p.x + 8, p.y - 2, p.w - 8, 18), colTextDim, FontSmall)
+  ui.textIn(s, rect(p.x + 8 + indent, p.y - 2, p.w - 8 - indent, 18), colTextDim, FontSmall)
   p.y += 20
 
 proc folderRow(ui: Ui, p: var Pane, id, label: string, value: var string,
@@ -570,9 +572,10 @@ proc playerPage(ui: Ui, c: var Config, p: var Pane) =
   p.gap
   ui.checkRow(p, "o-fit", "Resize window to fit video on open", c.autoFitWindow)
   ui.checkRow(p, "o-rtime", "Remember time (continue where the file was left off)", c.rememberTime)
-  ui.toggleNumberRow(p, "o-rtimemin", "Only files over (minutes)", c.rememberTimeLimit,
-    c.rememberTimeMinutes, 1, 1, 600)
-  ui.hint(p, "Shorter ones, like songs skimmed through, always start from the beginning.")
+  ui.toggleNumberRow(p, "o-rtimemin", "Only files over (seconds)", c.rememberTimeLimit,
+    c.rememberTimeSeconds, 10, 1, 36000, indent = 24)
+  ui.hint(p, "Shorter ones, like songs skimmed through, always start from the beginning.",
+    indent = 24)
   ui.checkRow(p, "o-rpos", "Remember window position", c.rememberWindowPos)
   ui.checkRow(p, "o-rsize", "Remember window size", c.rememberWindowSize)
   ui.checkRow(p, "o-rxf", "Remember last pan, rotation and zoom", c.rememberTransform)
@@ -2443,6 +2446,7 @@ proc librariesResults(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane) =
       of lkCustom: &"{l.exts.len} type(s)")
     if ui.show(p, l.name, l.paths.join(" ")) and ui.resultRow(p, l.name, what):
       (d.libSel, d.libItem, d.libRenaming) = (i, -1, false)
+  ui.group(p, "Confirmations")
   ui.checkRow(p, "o-lib-asktrash", AskTrashLabel, c.libraryAskTrash)
 
 proc libListKeys(d: OptionsDialog, ui: Ui, c: var Config) =
@@ -2498,7 +2502,7 @@ proc librariesPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom:
   ui.group(p, "Libraries")
   ui.hint(p, "The Library panel (View > Library) lists the media in each library's folders, subfolders included, and files.")
   let top = p.y + 2
-  const AskH = 30'f32  # the Ask before deleting box, under the lists
+  const AskH = 13'f32 + 26 + Row  # Confirmations, under the lists
   let h = max(320'f32, bottom - top - 4 - AskH)
   let keys = ui.focusId.len == 0
   if keys and ui.navId == "o-lib-list" and not d.libRenaming: d.libListKeys(ui, c)
@@ -2574,11 +2578,13 @@ proc librariesPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom:
   let rx = lx + LibListW + 16
   let rw = p.x + p.w - rx
   # Delete on the Library panel's files: a question first.
-  let ask = vec2(lx, top + h + 6)
+  p.y = top + h
+  ui.group(p, "Confirmations")
+  let ask = vec2(lx, p.y + 2)
   discard ui.checkbox("o-lib-asktrash", ask, AskTrashLabel, c.libraryAskTrash)
   ui.tip(rect(ask.x, ask.y, 24 + ui.textSize(AskTrashLabel).x, 22),
     "Delete on the Library panel's files moves them to the trash")
-  p.y = top + h + AskH
+  p.y += Row
   if sel2 < 0:
     ui.textIn("Create a library with the + button", rect(rx, top, rw, h), colTextDim, FontSmall,
       h = CenterAlign)

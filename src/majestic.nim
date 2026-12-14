@@ -2110,7 +2110,7 @@ proc unsetLoopMark(a: App, isB: bool) =
 proc resumeMin(a: App): float =
   ## Remember time leaves out files this long or shorter (seconds), songs
   ## skimmed through; 0 for none.
-  if a.cfg.rememberTimeLimit: a.cfg.rememberTimeMinutes.float * 60 else: 0.0
+  if a.cfg.rememberTimeLimit: a.cfg.rememberTimeSeconds.float else: 0.0
 
 proc knownLength(a: App, path: string): float =
   ## The file's length as far as known without opening it, else 0.

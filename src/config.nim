@@ -189,8 +189,8 @@ type
     autoFitWindow*: bool = true
     sphereDragMovesWindow*: bool = false  # 360° video: drag moves the window, Ctrl+drag looks around
     rememberTime*: bool = false
-    rememberTimeLimit*: bool = true    # and then only for files longer than rememberTimeMinutes:
-    rememberTimeMinutes*: int = 10     # songs skimmed through always start from the beginning
+    rememberTimeLimit*: bool = true    # and then only for files longer than rememberTimeSeconds:
+    rememberTimeSeconds*: int = 600    # songs skimmed through always start from the beginning
     rememberWindowPos*: bool = false
     rememberWindowSize*: bool = false
     rememberTransform*: bool = false
@@ -512,6 +512,10 @@ proc loadConfig*(): Config =
     if id notin result.avsStarRatings:
       result.avsStarRatings[id] = clamp(int(round(fifths * 4 / 5)), 1, 20)
   result.avsRatings.clear()
+  # The limit was in minutes before (rememberTimeMinutes).
+  let mins = legacyConfigKey("rememberTimeMinutes")
+  if mins != nil and mins.kind == JInt and legacyConfigKey("rememberTimeSeconds") == nil:
+    result.rememberTimeSeconds = clamp(mins.getInt * 60, 1, 36000)
 
 proc readKeys(keys: var Table[string, string], added: var seq[AddedKey]): bool =
   ## The file's keys and the keys added; false, leaving them as they are,
