@@ -318,7 +318,7 @@ Three separate numbers; none forces another:
 Each phase ends with a buildable tree, the list of touched files, and the user's commit(s).
 
 ### Phase 1: separate the plugins inside this repo (still compiled in)
-﻿￼:blob:﻿ 
+
 Claude, in three steps, each leaving the player buildable and checked:
 
 1. **`hostapi.nim` + ModArchive out of majestic.nim**
@@ -410,7 +410,7 @@ Claude then:
   (manifest, library, licenses); pins its own Nim version; fetches `sdk/` from the player repo at
   a pinned tag.
 - [ ] Player tree: remove `plugins/` contents from tracking, add `plugins.lock` (empty pins),
-  update Makefile (cmake, mpg123, libvorbis, speex no longer needed), TE﻿￼:blob:﻿ CHNICAL.md (Plugins,
+  update Makefile (cmake, mpg123, libvorbis, speex no longer needed), TECHNICAL.md (Plugins,
   ModArchive, Game Audio sections, file table), `tools/build.sh`, `tools/windows.sh`,
   `tools/appimage.sh`.
 
