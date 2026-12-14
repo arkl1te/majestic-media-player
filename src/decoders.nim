@@ -15,6 +15,7 @@
 
 import std/[atomics, os, strutils, tables, times]
 import hostapi
+from crashlog import pluginEnter, pluginLeave
 export DecodedInfo, DecodedFormat, Decoder
 
 const MaxDecoders* = 8
@@ -27,6 +28,7 @@ type
     render*: proc (h: pointer, buf: ptr pointer): int64 {.cdecl, gcsafe.}
     seek*: proc (h: pointer, frame: int64, ended: bool) {.cdecl, gcsafe.}
     close*: proc (h: pointer) {.cdecl, gcsafe.}
+    id*: cstring              ## its plugin's (registry's, never changed): for crashlog
 
 var
   registry: seq[tuple[id: string, d: Decoder]]
@@ -40,7 +42,8 @@ proc register*(id: string, d: Decoder) =
   if registry.len >= MaxDecoders or d.probe == nil: return
   let i = registry.len
   registry.add (id, d)
-  hot[i] = Hot(open: d.open, render: d.render, seek: d.seek, close: d.close)
+  hot[i] = Hot(open: d.open, render: d.render, seek: d.seek, close: d.close,
+    id: registry[i].id.cstring)
   for e in d.exts:
     if e notin byExt: byExt[e] = i
   for e in d.scanExts:
@@ -153,7 +156,10 @@ proc probe*(entry: string): DecodedInfo {.gcsafe.} =
   if i < 0 or file.len == 0: return
   var c = CDecodedInfo(size: uint32(sizeof(CDecodedInfo)))
   {.cast(gcsafe).}:
-    if registry[i].d.probe(file.cstring, int32(n), c.addr): result = c.toInfo
+    let was = pluginEnter(registry[i].id.cstring, file.cstring)  # a crash: its plugin's
+    let ok = registry[i].d.probe(file.cstring, int32(n), c.addr)
+    pluginLeave(was)
+    if ok: result = c.toInfo
 
 proc duration*(i: DecodedInfo): float =
   ## Seconds it plays for, loops and fade included; 0 unknown.

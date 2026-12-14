@@ -36,6 +36,24 @@ var
   stage: cstring               ## what the writer is doing; nil when not writing
   report0: cstring             ## the report being written (for nestedCrash)
   saved: bool                  ## the report's essentials are in the log
+  inPlugin {.threadvar.}: cstring  ## the plugin this thread is in (its id), nil for none
+  inPluginDoing {.threadvar.}: cstring  ## and what it was asked (a hook, a file)
+
+const PluginCrashFile* = "plugin-crash.txt"
+  ## Beside crash.log after a crash inside a plugin: its id, a tab, what it was
+  ## doing; read (and removed) as the player starts again (pluginCrashed).
+
+proc pluginEnter*(id, doing: cstring): tuple[id, doing: cstring] {.inline, gcsafe.} =
+  ## This thread goes into a plugin (a hook, a decoder's call): a crash until
+  ## pluginLeave is said to be the plugin's. Allocates nothing: mpv's threads
+  ## call it too. id and doing must outlive the call. Gives what was there
+  ## (a plugin asking the player, which asks a plugin), for pluginLeave.
+  result = (inPlugin, inPluginDoing)
+  inPlugin = id
+  inPluginDoing = doing
+
+proc pluginLeave*(was: tuple[id, doing: cstring]) {.inline, gcsafe.} =
+  (inPlugin, inPluginDoing) = was
 
 when compileOption("exceptions", "goto"):
   # With goto-based exceptions (the default), the thread's error flag stays
@@ -144,6 +162,12 @@ proc writeReport(report: string) {.nimcall, gcsafe, raises: [], tags: [WriteIOEf
           CompileTime & " UTC\n"
         text.add "Running for: " & formatFloat(epochTime() - startedAt, ffDecimal, 1) & " s\n"
         if not mainThread: text.add "Thread: not the main one\n"
+        if inPlugin != nil:
+          text.add "Plugin: " & $inPlugin & " (" & (if inPluginDoing == nil: "" else: $inPluginDoing) & ")\n"
+          # For the next start: the plugin starts off (pluginCrashed).
+          try: writeFile(logPath.parentDir / PluginCrashFile,
+                         $inPlugin & "\t" & (if inPluginDoing == nil: "" else: $inPluginDoing) & "\n")
+          except Exception: discard
         text.add "\n" & report
         if not report.endsWith("\n"): text.add "\n"
         append(text)  # first: reading the app's state below could crash too
@@ -168,6 +192,17 @@ proc writeReport(report: string) {.nimcall, gcsafe, raises: [], tags: [WriteIOEf
       log.close()
       log = nil
     when defined(posix): guardOff()
+
+proc pluginCrashed*(dir: string): tuple[id, doing: string] =
+  ## The plugin the last run crashed in (PluginCrashFile), the file removed;
+  ## ("", "") for none.
+  let p = dir / PluginCrashFile
+  if not fileExists(p): return
+  try:
+    let parts = readFile(p).strip(leading = false).split('\t', 1)
+    result = (parts[0], if parts.len > 1: parts[1] else: "")
+  except Exception: discard
+  discard tryRemoveFile(p)
 
 proc installCrashLog*(dir, title: string) =
   ## Call first thing on the main thread: crashes are written to dir/crash.log.

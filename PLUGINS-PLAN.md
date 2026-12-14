@@ -471,7 +471,14 @@ Done in sub-steps, each verified against the baseline and committed by the user:
   found, in `order` (ModArchive Music 10, Game Audio 20: the Plugins window as before).
   `-d:mmpTestPlugin` gone: the test plugin is listed wherever its library and manifest are.
   `make install` copies the manifests.
-- [ ] 2.4 Safety: hook timing to the Run Log, crash attribution, skip-file / start-off; ASan target.
+- [x] **2.4 Safety** (2026-12-14): every hook timed (50 ms or more: a Run Log note under
+  Plugins); a plugin's exceptions to the Run Log (`Host.log`, verb `log`); every call into a
+  plugin marks its thread (hooks, probes, stream open/read/close, any thread), so crash.log
+  names the plugin and what it was doing (a hook, a file), and the next start has that plugin
+  off, saying why (screen, Run Log). Start-off chosen over skipping the file: it holds for any
+  crash. Not marked: a crash on a thread of the plugin's own. `make asan` (player and plugins
+  with AddressSanitizer). Checked with the test plugin's slow, failing and crashing commands and
+  a decoder whose probe crashes (main thread and a Library prober).
 - [ ] 2.5 Windows: `LoadLibraryExW`, the plugin folder for its DLLs (vgmstream's codecs), the laptop.
 - [ ] 2.6 Releases: the AppImage and the Windows zip bundle the plugins (CI builds them).
 

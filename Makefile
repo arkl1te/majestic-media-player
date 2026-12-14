@@ -31,6 +31,19 @@ plugins/$(1)/$(1).$(PLUGIN_EXT): $$(wildcard plugins/$(1)/src/*.nim) $$(wildcard
 endef
 $(foreach p,$(PLUGINS) testplug,$(eval $(call plugin_rule,$(p))))
 
+# AddressSanitizer build for plugin work: a plugin's memory bugs show where
+# they happen (they share the player's heap). Run it with the plugins it built:
+#   MMP_PLUGINS=build-asan/plugins ASAN_OPTIONS=detect_leaks=0 ./majestic-media-player-asan
+ASAN_FLAGS := -d:useMalloc --debugger:native --passC:-fsanitize=address --passL:-fsanitize=address \
+              --passC:-fno-omit-frame-pointer
+.PHONY: asan
+asan:
+	@./tools/build.sh $(NIM) c -d:release $(ASAN_FLAGS) --nimcache:build-asan/cache/player -o:$(BIN)-asan $(SRC)
+	for p in $(PLUGINS) testplug; do \
+	  $(NIM) c $(PLUGIN_FLAGS) $(ASAN_FLAGS) --nimcache:build-asan/cache/$$p -o:build-asan/plugins/$$p/$$p.$(PLUGIN_EXT) plugins/$$p/src/lib.nim || exit 1; \
+	  cp plugins/$$p/manifest.json build-asan/plugins/$$p/; \
+	done
+
 # tools/build.sh fetches deps when deps.lock changed, then compiles, showing a
 # progress bar per package / build phase plus an overall bar.
 deps:

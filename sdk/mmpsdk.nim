@@ -46,6 +46,7 @@ proc newHostOverC(): Host =
   Host(
     osd: proc (text: string, secs: float) = discard hostCall("osd", %*{"text": text, "secs": secs}),
     osdErrorSecs: hostCall("osdErrorSecs").getFloat(8.0),
+    log: proc (text: string) = discard hostCall("log", %*{"text": text}),
     openExternally: proc (target: string) = discard hostCall("openExternally", %*{"target": target}),
     player: proc (): PlayerState = hostCall("player").to(PlayerState),
     place: proc (): PlayingPlace = hostCall("place").to(PlayingPlace),
@@ -210,8 +211,11 @@ proc pluginCall(hook, args: cstring): cstring {.cdecl, gcsafe.} =
       let a = if args == nil or args[0] == '\0': newJObject() else: parseJson($args)
       sdk.answer = $dispatch($hook, a)
     except Exception as e:
+      # To the Run Log (stderr too): the player goes on, without the answer.
       try: stderr.writeLine "[plugin ", sdk.plugin.id, "] ", $hook, ": ", e.msg
       except IOError: discard
+      try: discard hostCall("log", %*{"text": $hook & " failed: " & e.msg})
+      except Exception: discard
       sdk.answer = "null"
     sdk.answer.cstring
 

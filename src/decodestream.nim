@@ -9,6 +9,7 @@
 
 import std/[locks, strutils]
 import mpv, decoders
+from crashlog import pluginEnter, pluginLeave
 
 const
   Protocol = "mmpplug"
@@ -157,6 +158,8 @@ proc render(s: ptr DecodedStream) =
 
 proc readCb(cookie: pointer, buf: ptr UncheckedArray[byte], nbytes: uint64): int64 {.cdecl.} =
   let s = cast[ptr DecodedStream](cookie)
+  let was = pluginEnter(s.dec.id, "reading a stream")  # a crash: its plugin's
+  defer: pluginLeave(was)
   var done = 0'i64
   let want = nbytes.int64
   while done < want and s.pos < s.total:
@@ -188,14 +191,18 @@ proc sizeCb(cookie: pointer): int64 {.cdecl.} =
 
 proc closeCb(cookie: pointer) {.cdecl.} =
   let s = cast[ptr DecodedStream](cookie)
+  let was = pluginEnter(s.dec.id, "closing a stream")
   s.dec.close(s.h)
+  pluginLeave(was)
   streamFree(s)
 
 proc streamOf(i: int, file: cstring, song: int): ptr DecodedStream =
   ## A WAV stream of what the decoder plays; nil when it plays nothing.
   let dec = hotOf(i)
   var f = DecodedFormat(size: uint32(sizeof(DecodedFormat)))
+  let was = pluginEnter(dec.id, file)  # a crash: its plugin's, opening file
   let h = dec.open(file, int32(song), f.addr)
+  pluginLeave(was)
   if h == nil: return nil
   let frameBytes = int64(f.channels) * 4
   # WAV sizes are 32-bit: a longer song ends there (~3 hours of stereo at 48 kHz).

@@ -4571,10 +4571,30 @@ proc dropPluginTimers(a: App, id: string) =
     if t.owner != id: keep.add t
   a.pluginTimers = keep
 
+proc pluginNote(a: App, id, text: string) =
+  ## A line in the Run Log's Plugins entry (made as needed): what a plugin
+  ## says (Host.log), or what the player says of one. The Run Log stays as
+  ## it is, shown or not.
+  var e: RunEntry
+  for x in a.runLog:
+    if x.note and x.title == "Plugins": e = x
+  if e == nil:
+    e = newRunEntry("Plugins", "")
+    e.note = true
+    e.code = 0
+    a.runLog.add e
+    a.runLog.trim()
+  var name = id
+  for info in Plugins:
+    if info.id == id: name = info.name
+  e.add name & ": " & text & "\n"
+  a.dirtyUntil = max(a.dirtyUntil, now() + 0.3)
+
 proc newHost(a: App, id: string): Host =
   Host(
     osd: proc (text: string, secs: float) = a.osd(text, secs),
     osdErrorSecs: OsdError,
+    log: proc (text: string) = a.pluginNote(id, text),
     openExternally: proc (target: string) =
       when defined(windows): a.spawn("explorer.exe", target)
       else: a.spawn("xdg-open", target),
@@ -20034,8 +20054,9 @@ proc runLogPanel(a: App, r: Rect) =
   var rows: seq[(string, ColorRGBX)]
   for i, e in a.runLog:
     if i > 0: rows.add ("", colText)
-    rows.add (e.started.format("HH:mm:ss") & "  " & e.title & "  —  " & e.dir, colAccent)
+    rows.add (e.started.format("HH:mm:ss") & "  " & e.title & (if e.note: "" else: "  —  " & e.dir), colAccent)
     for line in e.output: rows.add (line, colText)
+    if e.note: continue  # notes have no end
     if e.error.len > 0: rows.add (e.error, colError)
     elif e.running: rows.add ((if e.stopped: "Stopping…" else: "Running…"), colMarker)
     elif e.stopped: rows.add ("Stopped", colMarker)
@@ -23272,8 +23293,20 @@ proc main() =
   crashlog.snapshot = proc (): string = a.crashState
   a.cfg = loadConfig()
   # The plugins there are (their manifests), then each loaded: before any
-  # path is looked at (Game Audio's types).
+  # path is looked at (Game Audio's types). One the last run crashed in
+  # starts off, said so once the player is up.
   findPlugins()
+  var crashNote, crashLine = ""  # on screen; in the Run Log (after the plugin's name)
+  let (crashedIn, crashedDoing) = pluginCrashed(configDir())
+  if crashedIn.len > 0:
+    for info in Plugins:
+      if info.id == crashedIn and a.cfg.pluginOn(crashedIn):
+        a.cfg.setPluginOn(crashedIn, false)
+        a.cfg.save()
+        crashLine = "crashed the player last time" &
+          (if crashedDoing.len > 0: " (" & crashedDoing.extractFilename & ")" else: "") &
+          ": turned off in View > Plugins..."
+        crashNote = info.name & " " & crashLine
   a.loadPlugins()
   # Enable reverse playback starts off, whatever the last session left,
   # unless its Always is on.
@@ -23417,6 +23450,9 @@ proc main() =
   a.quad = newQuadRenderer()
 
   a.player = newPlayer(a.cfg.volume, a.cfg.muted, a.cfg.showOsd)
+  if crashNote.len > 0:
+    a.osd(crashNote, OsdError)
+    a.pluginNote(crashedIn, crashLine)
   removeDownloads()
   setSaveDir(a.cfg.webDir.expandPath)
   a.saved = loadSaveIndex()

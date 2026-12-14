@@ -198,6 +198,7 @@ type
     # On screen.
     osd*: proc (text: string, secs: float)  ## a message over the video
     osdErrorSecs*: float                    ## how long a failure's message stays up
+    log*: proc (text: string)               ## a line in the Run Log, under Plugins
     openExternally*: proc (target: string)  ## a web page in the browser, a file in its app
     # Playback and playlists.
     player*: proc (): PlayerState

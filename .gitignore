@@ -20,3 +20,6 @@ ideas.txt
 # Plugin libraries built in place (plugins/<id>/<id>.so, .dll)
 /plugins/*/*.so
 /plugins/*/*.dll
+# The AddressSanitizer build (make asan)
+/build-asan/
+/majestic-media-player-asan

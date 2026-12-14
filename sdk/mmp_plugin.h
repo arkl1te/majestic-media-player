@@ -47,6 +47,7 @@ typedef struct MmpHost {
    * none); its answer as JSON ("null" for none), NULL for a verb it doesn't
    * know. Verbs (arguments -> answer):
    *   osd {text, secs}; osdErrorSecs -> number; openExternally {target}
+   *   log {text} (a line in the Run Log, under Plugins)
    *   player -> {loaded, playing, stopped, fileLoops, path, entry, entryTitle,
    *     source, timePos, duration, speed, channels, rate, title}
    *   place -> {tab, defaultTab, inDefault, index, count, queued}

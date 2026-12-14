@@ -26,6 +26,7 @@ type
     play*: seq[string]    ## files played in a new player once it succeeds
     temps*: seq[string]   ## files made for it (file lists), deleted once it ends
     cr: bool            ## a carriage return came: the next text replaces the line
+    note*: bool         ## the player's own notes (Plugins), not a command line's run
 
 proc running*(e: RunEntry): bool = e.p != nil
 

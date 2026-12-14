@@ -6,8 +6,9 @@
 ## Everything here runs on the main thread but the decoder's procs, which
 ## go straight from the library to the decoder registry, untouched.
 
-import std/[dynlib, json, tables, strutils, os, algorithm]
+import std/[dynlib, json, tables, strutils, os, algorithm, monotimes, times]
 import hostapi, mmpabi
+import crashlog
 
 type
   Loaded = ref object
@@ -23,10 +24,19 @@ type
 
 var loaded: seq[Loaded]
 
+const SlowHook = 0.05  ## seconds a hook may take before the Run Log says so
+
 proc pluginCall(l: Loaded, hook: string, args: JsonNode = nil): JsonNode =
-  ## One of the plugin's hooks; null for none.
+  ## One of the plugin's hooks; null for none. A crash in it is the plugin's
+  ## (crashlog); one slower than SlowHook is said in the Run Log.
   let a = if args == nil: "{}" else: $args
+  let t0 = getMonoTime()
+  let was = pluginEnter(l.id.cstring, hook.cstring)
   let r = l.plugin.call(hook.cstring, a.cstring)
+  pluginLeave(was)
+  let took = (getMonoTime() - t0).inMilliseconds
+  if took.float >= SlowHook * 1000 and hook != "describe" and l.host != nil and l.host.log != nil:
+    l.host.log(hook & " took " & $took & " ms (the player waits for it)")
   if r == nil: return newJNull()
   try: parseJson($r)
   except CatchableError: newJNull()
@@ -38,6 +48,7 @@ proc verb(l: Loaded, name: string, a: JsonNode): JsonNode =
   case name
   of "osd": h.osd(a{"text"}.getStr, a{"secs"}.getFloat(1.5))
   of "osdErrorSecs": result = %h.osdErrorSecs
+  of "log": h.log(a{"text"}.getStr)
   of "openExternally": h.openExternally(a{"target"}.getStr)
   of "player": result = %h.player()
   of "place": result = %h.place()
