@@ -17,3 +17,6 @@ draft.txt
 ideas.txt
 /*.AppImage
 /.vscode
+# Plugin libraries built in place (plugins/<id>/<id>.so, .dll)
+/plugins/*/*.so
+/plugins/*/*.dll

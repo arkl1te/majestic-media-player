@@ -437,6 +437,39 @@ User: commit after each step, or once at the end.
 
 ### Phase 2: C interface, SDK, loader (plugins become .so / .dll)
 
+Done in sub-steps, each verified against the baseline and committed by the user:
+
+- [x] **2.1 Interface, SDK, loader; Game Audio a library** (2026-12-14):
+  - ModArchive's tags (.m2c) and module fields through the Host (`readTags`, `writeTags`,
+    `tagsPath`, `moduleTags`): plugins import nothing of the player's but the SDK.
+  - `sdk/`: `hostapi.nim` (moved from src/), `mmp_plugin.h` (interface 0.1), `mmpabi.nim`,
+    `mmpsdk.nim` (`exportPlugin`), `exports.map`. Decision: everything but decoding goes
+    through one `call(name, JSON) -> JSON` each way (fields and names only get added: the
+    additions-only rule for free); the decoder stays C function pointers with C structs
+    (`CDecodedInfo` with char arrays), the same pointers built in or loaded, nothing between.
+  - `src/pluginload.nim`: loads a library (local, never unloaded), checks the interface,
+    answers its verbs, makes its hooks a `Plugin`. Looked for in `MMP_PLUGINS`, beside the
+    binary (`plugins/<id>/`), the user's data folder (`make install` puts them there).
+  - Game Audio and the test plugin moved to `plugins/<id>/src/`, built as `plugins/<id>/<id>.so`
+    (`make plugins`; `--app:lib --noMain -d:useMalloc -d:noSignalHandler`, hidden symbols,
+    `mmp_plugin_init` alone exported). vgmstream links into the plugin (the player's binary
+    10.8 MB, was 14.4). ModArchive Music still built in.
+  - Lazy decoder loading dropped: Game Audio loads in ~0.5 ms beside mpv's libraries.
+  - Checked: streams byte-identical through the library (`tmp/plugbase/bytes/newlib`: 44 whole,
+    528 seeks, settings changed through the SDK); 48 suite checks match; timings equal; the test
+    plugin's command (keys, palette, F1, global keys on X11) through its library; the installed
+    player finds the plugin in the data folder; `nim check --os:windows` for both.
+- [ ] 2.2 ModArchive Music a library (all of the Host's verbs in use).
+- [ ] 2.3 Manifests: the plugin list, names and descriptions from `plugins/<id>/manifest.json`
+  (`plugins.nim`'s `Plugins` constant goes; the test plugin's `-d:mmpTestPlugin` too).
+- [ ] 2.4 Safety: hook timing to the Run Log, crash attribution, skip-file / start-off; ASan target.
+- [ ] 2.5 Windows: `LoadLibraryExW`, the plugin folder for its DLLs (vgmstream's codecs), the laptop.
+- [ ] 2.6 Releases: the AppImage and the Windows zip bundle the plugins (CI builds them).
+
+Until 2.6, a release built by CI has no Game Audio (the library isn't bundled yet): no release
+before then.
+
+
 Claude:
 
 - [ ] `sdk/mmp_plugin.h`: interface version, `mmp_plugin_init(hostApi*, version)`, callback

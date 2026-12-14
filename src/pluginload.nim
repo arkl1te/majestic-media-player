@@ -1,0 +1,212 @@
+## A plugin library (mmp_plugin.h) loaded: the player's hostapi Host made
+## an MmpHost for it, its MmpPlugin made a hostapi Plugin for the player, so
+## the rest of the player can't tell it from one built in. Loaded once, never
+## unloaded (a thread of its own, or mpv's, may be inside it).
+##
+## Everything here runs on the main thread but the decoder's procs, which
+## go straight from the library to the decoder registry, untouched.
+
+import std/[dynlib, json, tables, strutils, os]
+import hostapi, mmpabi
+
+type
+  Loaded = ref object
+    ## A library loaded, kept for good (GC_ref): its MmpHost's ctx.
+    lib: LibHandle
+    host: Host
+    table: MmpHost
+    plugin: ptr MmpPlugin
+    id: string
+    answer: string                       ## the last answer to a verb, till the next
+    jobs: Table[int, ReplayGainJob]      ## its ReplayGain analyses, by id
+    nextJob: int
+
+var loaded: seq[Loaded]
+
+proc pluginCall(l: Loaded, hook: string, args: JsonNode = nil): JsonNode =
+  ## One of the plugin's hooks; null for none.
+  let a = if args == nil: "{}" else: $args
+  let r = l.plugin.call(hook.cstring, a.cstring)
+  if r == nil: return newJNull()
+  try: parseJson($r)
+  except CatchableError: newJNull()
+
+proc verb(l: Loaded, name: string, a: JsonNode): JsonNode =
+  ## One of the player's verbs, for the plugin.
+  let h = l.host
+  result = newJNull()
+  case name
+  of "osd": h.osd(a{"text"}.getStr, a{"secs"}.getFloat(1.5))
+  of "osdErrorSecs": result = %h.osdErrorSecs
+  of "openExternally": h.openExternally(a{"target"}.getStr)
+  of "player": result = %h.player()
+  of "place": result = %h.place()
+  of "playlistLocked": result = %h.playlistLocked()
+  of "editLocked": result = %h.editLocked()
+  of "entries": result = %h.entries(a{"tab"}.getInt)
+  of "playlistCount": result = %h.playlistCount()
+  of "addToDefault": h.addToDefault(a{"path"}.getStr, a{"undoLabel"}.getStr, a{"play"}.getBool)
+  of "clearDefault": h.clearDefault(a{"undoLabel"}.getStr)
+  of "fileMoved": h.fileMoved(a{"was"}.getStr, a{"path"}.getStr)
+  of "savePlaylists": h.savePlaylists()
+  of "tagsChanged": h.tagsChanged(a{"path"}.getStr)
+  of "askDelete": h.askDelete(a{"paths"}.to(seq[string]))
+  of "readTags": result = %h.readTags(a{"path"}.getStr)
+  of "writeTags":
+    result = %h.writeTags(a{"path"}.getStr, a{"tags"}.to(Table[string, seq[string]]),
+      a{"cleared"}.to(seq[string]))
+  of "tagsPath": result = %h.tagsPath(a{"path"}.getStr)
+  of "moduleTags":
+    let (artist, date) = h.moduleTags(a{"path"}.getStr)
+    result = %*{"artist": artist, "date": date}
+  of "libraryListing": result = %h.libraryListing(a{"folder"}.getStr)
+  of "addLibrary":
+    result = %h.addLibrary(a{"name"}.getStr, a{"paths"}.to(seq[string]), a{"flat"}.getBool)
+  of "removeLibrary": h.removeLibrary(a{"name"}.getStr)
+  of "walkAgain": h.walkAgain(a{"path"}.getStr)
+  of "replayGainMissing": result = %h.replayGainMissing(a{"path"}.getStr)
+  of "analyzeReplayGain":
+    inc l.nextJob
+    let id = l.nextJob
+    l.jobs[id] = h.analyzeReplayGain(a{"path"}.getStr,
+      proc () = discard l.pluginCall("replayGainStarted", %*{"job": id}),
+      proc () =
+        l.jobs.del id
+        discard l.pluginCall("replayGainDone", %*{"job": id}))
+    result = %id
+  of "cancelReplayGain":
+    let id = a{"job"}.getInt
+    if id in l.jobs:
+      h.cancelReplayGain(l.jobs[id])
+      l.jobs.del id
+  of "setting": result = h.setting(a{"key"}.getStr)
+  of "setSetting": h.setSetting(a{"key"}.getStr, a{"value"})
+  of "legacySetting": result = h.legacySetting(a{"key"}.getStr)
+  of "timer":
+    let box = new int  # its id, once the player gave it
+    box[] = h.timer(a{"after"}.getFloat, proc () =
+      discard l.pluginCall("timer", %*{"id": box[]}))
+    result = %box[]
+  of "cancelTimer": h.cancelTimer(a{"id"}.getInt)
+  of "isOn": result = %h.isOn()
+  of "pluginsOn": result = %h.pluginsOn()
+  else: return nil
+  if result == nil: result = newJNull()
+
+proc hostCall(ctx: pointer, verbName, args: cstring): cstring {.cdecl, gcsafe.} =
+  {.cast(gcsafe).}:
+    let l = cast[Loaded](ctx)
+    try:
+      let a = if args == nil or args[0] == '\0': newJObject() else: parseJson($args)
+      let r = l.verb($verbName, a)
+      if r == nil: return nil  # a verb it doesn't know
+      l.answer = $r
+    except Exception as e:
+      try: stderr.writeLine "plugins: ", l.id, " asked ", $verbName, ": ", e.msg
+      except IOError: discard
+      l.answer = "null"
+    l.answer.cstring
+
+# --- its menus ------------------------------------------------------------------------
+
+proc addMenu(l: Loaded, m: PluginMenu, items: JsonNode) =
+  ## The plugin's menu (as the interface has it) as a hostapi one: its
+  ## actions go back to the plugin by id.
+  if items == nil or items.kind != JArray: return
+  for it in items:
+    let label = it{"label"}.getStr
+    let enabled = it{"enabled"}.getBool(true)
+    let id = it{"action"}.getInt(0)
+    let act = if id == 0: nil else: (proc () = discard l.pluginCall("menuAction", %*{"id": id}))
+    case it{"kind"}.getStr
+    of "item": m.item(label, enabled, act)
+    of "check": m.check(label, it{"checked"}.getBool, enabled, act)
+    of "sep": m.sep()
+    of "sub": l.addMenu(m.sub(label, enabled), it{"children"})
+    else: discard
+
+# --- loading ----------------------------------------------------------------------
+
+proc pluginDirs*(): seq[string] =
+  ## Where plugins are looked for, first found first: MMP_PLUGINS (test kits),
+  ## beside the player (plugins/<id>/), the user's data folder.
+  for d in getEnv("MMP_PLUGINS").split(PathSep):
+    if d.len > 0: result.add d
+  result.add getAppDir() / "plugins"
+  result.add getDataDir() / "majestic-media-player" / "plugins"
+
+proc libraryName(id: string): string =
+  when defined(windows): id & ".dll" else: id & ".so"
+
+proc findPluginLibrary*(id: string): string =
+  ## A plugin's library where the player looks; "" for none.
+  for d in pluginDirs():
+    let p = d / id / libraryName(id)
+    if fileExists(p): return p
+
+proc loadPlugin*(path: string, host: Host): tuple[plugin: Plugin, error: string] =
+  ## The library at path made a Plugin, host its Host; error says why not.
+  let lib = loadLib(path)  # its own symbols kept to itself (RTLD_LOCAL)
+  if lib == nil: return (Plugin(), "can't be loaded: " & path)
+  let init = cast[MmpInit](lib.symAddr(InitSymbol))
+  if init == nil: return (Plugin(), "isn't a plugin (no " & InitSymbol & "): " & path)
+  let l = Loaded(lib: lib, host: host)
+  GC_ref(l)  # for good: its MmpHost points at it
+  l.table = MmpHost(size: uint32(sizeof(MmpHost)), apiMajor: ApiMajor, apiMinor: ApiMinor,
+    ctx: cast[pointer](l), call: hostCall)
+  l.plugin = init(l.table.addr)
+  if l.plugin == nil:
+    return (Plugin(), "refused this player (built for another interface): " & path)
+  if l.plugin.size < uint32(sizeof(MmpPlugin)) or not compatible(l.plugin.apiMajor, l.plugin.apiMinor):
+    return (Plugin(), "built for interface " & $l.plugin.apiMajor & "." & $l.plugin.apiMinor &
+      ", this player's is " & $ApiMajor & "." & $ApiMinor & ": " & path)
+  loaded.add l
+  let d = l.pluginCall("describe")
+  l.id = d{"id"}.getStr
+  var p = Plugin(id: l.id)
+  let hooks = d{"hooks"}.to(seq[string])
+  # Each hook the plugin has, through its call; those it hasn't stay nil.
+  for h in hooks:
+    case h
+    of "runMenu": p.runMenu = proc (m: PluginMenu) = l.addMenu(m, l.pluginCall("runMenu"))
+    of "videoMenu": p.videoMenu = proc (m: PluginMenu) = l.addMenu(m, l.pluginCall("videoMenu"))
+    of "playlistMenu": p.playlistMenu = proc (m: PluginMenu, paths: seq[string]) =
+      l.addMenu(m, l.pluginCall("playlistMenu", %*{"paths": paths}))
+    of "next": p.next = proc (reason: NextReason, path: string): bool =
+      l.pluginCall("next", %*{"reason": $reason, "path": path}).getBool
+    of "takeLinks": p.takeLinks = proc (links: seq[string]): seq[string] =
+      let r = l.pluginCall("takeLinks", %*{"links": links})
+      if r.kind == JArray: r.to(seq[string]) else: links
+    of "owns": p.owns = proc (path: string): bool = l.pluginCall("owns", %*{"path": path}).getBool
+    of "deleteOwned": p.deleteOwned = proc (path: string) =
+      discard l.pluginCall("deleteOwned", %*{"path": path})
+    of "deleteNote": p.deleteNote = proc (owned, total: int): string =
+      l.pluginCall("deleteNote", %*{"owned": owned, "total": total}).getStr
+    of "locate": p.locate = proc (path: string): bool = l.pluginCall("locate", %*{"path": path}).getBool
+    of "playbackChanged": p.playbackChanged = proc () = discard l.pluginCall("playbackChanged")
+    of "settingsChanged": p.settingsChanged = proc () = discard l.pluginCall("settingsChanged")
+    of "scriptStep": p.scriptStep = proc (cmd: string, args: seq[string]): bool =
+      l.pluginCall("scriptStep", %*{"cmd": cmd, "args": args}).getBool
+    of "tick": p.tick = proc () = discard l.pluginCall("tick")
+    of "turnedOn": p.turnedOn = proc () = discard l.pluginCall("turnedOn")
+    of "turnedOff": p.turnedOff = proc () = discard l.pluginCall("turnedOff")
+    else: discard
+  # Its decoder: the procs as the library has them, the facts as it says.
+  let dj = d{"decoder"}
+  if l.plugin.decoder != nil and dj != nil and dj.kind == JObject:
+    let c = l.plugin.decoder
+    p.decoder = Decoder(name: dj{"name"}.getStr, kind: dj{"kind"}.getStr,
+      exts: dj{"exts"}.to(seq[string]), scanExts: dj{"scanExts"}.to(seq[string]),
+      usualExts: dj{"usualExts"}.to(seq[string]), available: dj{"available"}.getBool,
+      probe: c.probe, open: c.open, render: c.render, seek: c.seek, close: c.close, stamp: c.stamp)
+  let oj = d{"options"}
+  if oj != nil and oj.kind == JObject:
+    p.options = PluginOptions(title: oj{"title"}.getStr, under: oj{"under"}.getStr,
+      after: oj{"after"}.getStr, items: proc (): seq[OptionItem] =
+        let r = l.pluginCall("optionItems")
+        if r.kind == JArray: r.to(seq[OptionItem]) else: @[])
+  for c in d{"commands"}:
+    let id = c{"id"}.getStr
+    p.commands.add PluginCommand(id: id, label: c{"label"}.getStr, hint: c{"hint"}.getStr,
+      run: proc () = discard l.pluginCall("runCommand", %*{"id": id}))
+  (p, "")

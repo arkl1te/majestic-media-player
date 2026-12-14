@@ -17,7 +17,7 @@
 ## probers call `probe` from theirs.
 
 import std/[locks, os, strutils, hashes]
-import ../../hostapi
+import hostapi
 import vgmexts
 when isMainModule: import std/sequtils
 
@@ -49,15 +49,10 @@ proc currentLoops(): GameLoops =
   {.cast(gcsafe).}:
     withLock loopsLock: result = loops
 
-proc loopsStamp(): int {.nimcall, gcsafe.} =
+proc loopsStamp(): int64 {.cdecl, gcsafe.} =
   ## The loop settings' version: what's known of a song holds while it's the same.
   let l = currentLoops()
-  int(hash((l.count, l.fade, l.delay, l.ignore)))
-
-proc cstr(a: openArray[char]): string =
-  for c in a:
-    if c == '\0': break
-    result.add c
+  int64(hash((l.count, l.fade, l.delay, l.ignore)))
 
 when Linked:
   {.passC: "-I" & quoteShell(IncludeDir).}
@@ -129,37 +124,40 @@ when Linked:
       libvgmstream_free(result)
       result = nil
 
-proc probe*(path: string, subsong = 0): DecodedInfo {.nimcall, gcsafe.} =
-  ## What vgmstream says of the file's song (from 1; 0 the first), as it
-  ## would play now; ok false when it can't play it.
-  when Linked:
-    if path.len == 0: return
-    let l = openSong(path.cstring, subsong)
-    if l == nil: return
-    let f = l.format
-    result = DecodedInfo(ok: true, rate: f.sample_rate, channels: f.channels,
-      song: max(1, f.subsong_index.int), songs: f.subsong_count,
-      samples: f.stream_samples, played: f.play_samples, loops: f.loop_flag,
-      loopStart: f.loop_start, loopEnd: f.loop_end, bitrate: f.stream_bitrate,
-      codec: cstr(f.codec_name), layout: cstr(f.layout_name), format: cstr(f.meta_name),
-      name: cstr(f.stream_name))
-    if result.songs == 0: result.song = 0
-    libvgmstream_free(l)
-  else: discard
-
 # --- the decoder's procs (decodestream), any thread, no memory of Nim's --------------
 
-proc open(file: cstring, song: cint, fmt: var DecodedFormat): pointer {.nimcall, gcsafe.} =
+proc probe*(file: cstring, song: int32, info: ptr CDecodedInfo): bool {.cdecl, gcsafe.} =
+  ## What vgmstream says of the file's song (from 1; 0 the first), as it
+  ## would play now; false when it can't play it.
+  when Linked:
+    if file == nil or file[0] == '\0': return false
+    let l = openSong(file, song.int)
+    if l == nil: return false
+    let f = l.format
+    info.ok = true
+    (info.rate, info.channels) = (f.sample_rate.int32, f.channels.int32)
+    (info.song, info.songs) = (max(1'i32, f.subsong_index.int32), f.subsong_count.int32)
+    if info.songs == 0: info.song = 0
+    (info.samples, info.played) = (f.stream_samples, f.play_samples)
+    (info.loops, info.loopStart, info.loopEnd) = (f.loop_flag, f.loop_start, f.loop_end)
+    info.bitrate = f.stream_bitrate.int32
+    (info.codec, info.layout, info.format, info.name) =
+      (f.codec_name, f.layout_name, f.meta_name, f.stream_name)
+    libvgmstream_free(l)
+    true
+  else: false
+
+proc open(file: cstring, song: int32, fmt: ptr DecodedFormat): pointer {.cdecl, gcsafe.} =
   when Linked:
     let l = openSong(file, song.int)
     if l == nil: return nil
     let f = l.format
-    fmt = DecodedFormat(rate: f.sample_rate, channels: f.channels, layout: f.channel_layout,
-      frames: f.play_samples)
+    (fmt.rate, fmt.channels, fmt.layout, fmt.frames) =
+      (f.sample_rate.int32, f.channels.int32, f.channel_layout, f.play_samples)
     l
   else: nil
 
-proc render(h: pointer, buf: var pointer): int {.nimcall, gcsafe.} =
+proc render(h: pointer, buf: ptr pointer): int64 {.cdecl, gcsafe.} =
   ## The next frames vgmstream renders: their bytes; 0 none this time; -1
   ## its end (a render failing, or nothing more to come).
   when Linked:
@@ -167,19 +165,19 @@ proc render(h: pointer, buf: var pointer): int {.nimcall, gcsafe.} =
     if libvgmstream_render(l) < 0: return -1
     let d = l.decoder
     if d.buf_bytes > 0:
-      buf = d.buf
-      return d.buf_bytes.int
+      buf[] = d.buf
+      return d.buf_bytes.int64
     if d.done: -1 else: 0
   else: -1
 
-proc seek(h: pointer, frame: int64, ended: bool) {.nimcall, gcsafe.} =
+proc seek(h: pointer, frame: int64, ended: bool) {.cdecl, gcsafe.} =
   when Linked:
     let l = cast[ptr Vgm](h)
     # vgmstream (API 1.1.0) stays at its end after a seek: started over first.
     if ended or l.decoder.done: libvgmstream_reset(l)
     libvgmstream_seek(l, frame)
 
-proc close(h: pointer) {.nimcall, gcsafe.} =
+proc close(h: pointer) {.cdecl, gcsafe.} =
   when Linked:
     if h != nil: libvgmstream_free(cast[ptr Vgm](h))
 
@@ -210,11 +208,14 @@ when isMainModule:
           echo "not in vgmexts.nim: ", e
       for e in VgmExtensions:
         if e notin listed: echo "no longer vgmstream's: ", e
+    proc probeOf(f: string, n: int): DecodedInfo =
+      var c = CDecodedInfo(size: uint32(sizeof(CDecodedInfo)))
+      if probe(f.cstring, n.int32, c.addr): result = c.toInfo
     for k in 1 .. paramCount():
       let f = paramStr(k)
-      let first = probe(f)
+      let first = probeOf(f, 0)
       for n in (if first.songs > 1: toSeq(1 .. first.songs) else: @[0]):
-        let i = if n == 0: first else: probe(f, n)
+        let i = if n == 0: first else: probeOf(f, n)
         let d = if i.ok and i.rate > 0: i.played.float / i.rate.float else: 0.0
         echo (if n == 0: f else: f & "#" & $n), ": ", i, " ", formatFloat(d, ffDecimal, 3), " s"
   else: echo "vgmstream isn't built (tools/vgmstream.sh)"

@@ -20,8 +20,7 @@ import plugins
 import hostapi
 from std/json import JsonNode
 from plugins/modarchive/plugin import newModArchivePlugin
-from plugins/gameaudio/plugin import newGameAudioPlugin
-when defined(mmpTestPlugin): from plugins/testplug/plugin import newTestPlugin
+import pluginload
 from trash import nil  # its poll/running would clash with others'
 from folderpics import formatTitle, fileFields
 from std/uri import encodeUrl, decodeUrl, parseUri, decodeQuery, UriParseError
@@ -192,7 +191,7 @@ type
     path: string
     job: ReplayGainJob
     rg: RgJob
-    done: proc ()
+    started, done: proc ()
 
   LibCtx = enum
     lcLibrary, lcFolder, lcBlank, lcFiles, lcHeader  ## where in the Library panel its menu was opened
@@ -4565,6 +4564,7 @@ proc pluginReplayGain(a: App) =
   a.saveReplayGain(rmTrack, @[x.path], quiet = true)
   a.pluginRg[0].rg = a.rgJob
   x.job.started = true
+  if x.started != nil: x.started()
 
 proc dropPluginTimers(a: App, id: string) =
   var keep: seq[PluginTimer]
@@ -4607,6 +4607,13 @@ proc newHost(a: App, id: string): Host =
     savePlaylists: proc () = a.savePlaylistStore(),
     tagsChanged: proc (path: string) = a.pluginTagsChanged(path),
     askDelete: proc (paths: seq[string]) = a.askTrash(paths),
+    readTags: proc (path: string): TagFile =
+      let side = readSide(path)
+      TagFile(exists: side.exists, tags: side.tags, cleared: side.cleared),
+    writeTags: proc (path: string, tags: Table[string, seq[string]], cleared: seq[string]): string =
+      writeSide(path, tags, cleared),
+    tagsPath: proc (path: string): string = sidePath(path),
+    moduleTags: proc (path: string): tuple[artist, date: string] = tracker.moduleTags(path),
     libraryListing: proc (folder: string): string =
       let root = folder.normPath
       for l in a.cfg.libraries:
@@ -4628,9 +4635,9 @@ proc newHost(a: App, id: string): Host =
     walkAgain: proc (path: string) = a.library.walkAgain(path),
     replayGainMissing: proc (path: string): bool =
       canWriteGain(path) and "REPLAYGAIN_TRACK_GAIN" notin readSide(path).tags,
-    analyzeReplayGain: proc (path: string, done: proc ()): ReplayGainJob =
+    analyzeReplayGain: proc (path: string, started, done: proc ()): ReplayGainJob =
       result = ReplayGainJob()
-      a.pluginRg.add PluginRg(path: path, job: result, done: done)
+      a.pluginRg.add PluginRg(path: path, job: result, started: started, done: done)
       a.pluginReplayGain(),
     cancelReplayGain: proc (job: ReplayGainJob) =
       for i, x in a.pluginRg:
@@ -4663,10 +4670,16 @@ proc loadPlugins(a: App) =
   for info in Plugins:
     case info.id
     of "modarchive": a.plugins.add newModArchivePlugin(a.newHost(info.id))
-    of "gameaudio": a.plugins.add newGameAudioPlugin(a.newHost(info.id))
-    of "testplug":
-      when defined(mmpTestPlugin): a.plugins.add newTestPlugin(a.newHost(info.id))
-    else: discard
+    else:
+      # A library (pluginload), where the player looks for plugins.
+      let path = findPluginLibrary(info.id)
+      if path.len == 0:
+        stderr.writeLine "plugins: ", info.id, " isn't installed (", pluginDirs().join(", "), ")"
+        continue
+      let (p, error) = loadPlugin(path, a.newHost(info.id))
+      if error.len > 0: stderr.writeLine "plugins: ", info.id, " ", error
+      elif p.id != info.id: stderr.writeLine "plugins: ", path, " is ", p.id, ", not ", info.id
+      else: a.plugins.add p
   # Their decoders (Game Audio's), on or off with them; their types follow.
   # Their Options pages; their settings as they start (settingsChanged later).
   for p in a.plugins:

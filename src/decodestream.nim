@@ -137,7 +137,7 @@ proc render(s: ptr DecodedStream) =
   var empty = 0
   while not s.ended:
     var p: pointer
-    let n = s.dec.render(s.h, p)
+    let n = s.dec.render(s.h, p.addr)
     if n < 0:
       s.ended = true
       break
@@ -194,8 +194,8 @@ proc closeCb(cookie: pointer) {.cdecl.} =
 proc streamOf(i: int, file: cstring, song: int): ptr DecodedStream =
   ## A WAV stream of what the decoder plays; nil when it plays nothing.
   let dec = hotOf(i)
-  var f: DecodedFormat
-  let h = dec.open(file, song.cint, f)
+  var f = DecodedFormat(size: uint32(sizeof(DecodedFormat)))
+  let h = dec.open(file, int32(song), f.addr)
   if h == nil: return nil
   let frameBytes = int64(f.channels) * 4
   # WAV sizes are 32-bit: a longer song ends there (~3 hours of stereo at 48 kHz).

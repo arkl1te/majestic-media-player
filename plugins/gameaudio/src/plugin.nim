@@ -9,7 +9,7 @@
 ## Options (Playback > Game Audio), applied from the next file opened.
 
 import std/[json, os, strutils]
-import ../../hostapi
+import hostapi
 import vgm
 
 let settings = [

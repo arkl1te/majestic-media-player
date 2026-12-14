@@ -1,4 +1,4 @@
-## The player as a plugin sees it: what a plugin may ask of the player (Host)
+## (sdk/) The player as a plugin sees it: what a plugin may ask of the player (Host)
 ## and what it gives the player in return (Plugin). A plugin imports this and
 ## none of the player's own modules (PLUGINS-PLAN.md, Phase 1); majestic fills
 ## a Host in for each plugin, bound to its id.
@@ -12,7 +12,7 @@
 ## Plugin.tick is there for what nothing else covers, and no plugin of the
 ## player's own uses it.
 
-import std/json
+import std/[json, tables]
 
 type
   PluginMenuKind* = enum
@@ -54,6 +54,12 @@ type
     nrEnded,              ## the playing playlist over
     nrDeleted             ## the file playing deleted (path)
 
+  TagFile* = object
+    ## A file's tags as the player keeps them beside it (.m2c, Host.readTags).
+    exists*: bool                     ## there's one
+    tags*: Table[string, seq[string]] ## field -> its values (none empty)
+    cleared*: seq[string]             ## fields hidden (the file's own value left unshown)
+
   ReplayGainJob* = ref object
     ## An analysis asked for (Host.analyzeReplayGain).
     started*: bool        ## under way (the user's own analysis goes first)
@@ -71,9 +77,23 @@ type
     bitrate*: int             ## bits a second, 0 unknown
     codec*, layout*, format*, name*: string  ## the decoder's names; name: the song's own
 
-  DecodedFormat* = object
-    ## A song opened (Decoder.open), as it plays.
-    rate*, channels*: int
+  CDecodedInfo* {.bycopy.} = object
+    ## Decoder.probe's answer, as C has it (mmp_plugin.h's MmpDecodedInfo): no
+    ## memory of either side's own, so any thread may fill it. toInfo reads it.
+    size*: uint32             ## sizeof, set by the player
+    ok*: bool
+    rate*, channels*, song*, songs*: int32
+    samples*, played*: int64
+    loops*: bool
+    loopStart*, loopEnd*: int64
+    bitrate*: int32
+    codec*, layout*, format*: array[128, char]
+    name*: array[256, char]
+
+  DecodedFormat* {.bycopy.} = object
+    ## A song opened (Decoder.open), as it plays (mmp_plugin.h's MmpDecodedFormat).
+    size*: uint32             ## sizeof, set by the player
+    rate*, channels*: int32
     layout*: uint32           ## channel mask (WAVE_FORMAT_EXTENSIBLE), 0 unknown
     frames*: int64            ## frames it plays, loops and fade included
 
@@ -92,17 +112,19 @@ type
     scanExts*: seq[string]    ## those gathered with a folder's files (not names other files use)
     usualExts*: seq[string]   ## those Options > Formats offers without Show all types (Windows)
     available*: bool          ## built in (false: the files go to FFmpeg)
-    probe*: proc (file: string, song: int): DecodedInfo {.nimcall, gcsafe.}  ## song from 1;
-                              ## 0 the first
-    open*: proc (file: cstring, song: cint, fmt: var DecodedFormat): pointer {.nimcall, gcsafe.}
+    # C function pointers (mmp_plugin.h's MmpDecoderProcs), the same whether the
+    # plugin is built in or loaded: nothing on the way.
+    probe*: proc (file: cstring, song: int32, info: ptr CDecodedInfo): bool {.cdecl, gcsafe.}
+                              ## song from 1; 0 the first; false when it can't play it
+    open*: proc (file: cstring, song: int32, fmt: ptr DecodedFormat): pointer {.cdecl, gcsafe.}
                               ## nil when it can't play it
-    render*: proc (h: pointer, buf: var pointer): int {.nimcall, gcsafe.}  ## the next float
+    render*: proc (h: pointer, buf: ptr pointer): int64 {.cdecl, gcsafe.}  ## the next float
                               ## frames, in its own buffer till the next call: their bytes;
                               ## 0 none this time; < 0 its end
-    seek*: proc (h: pointer, frame: int64, ended: bool) {.nimcall, gcsafe.}  ## ended: its
+    seek*: proc (h: pointer, frame: int64, ended: bool) {.cdecl, gcsafe.}  ## ended: its
                               ## end was reached (render < 0, or nothing for long)
-    close*: proc (h: pointer) {.nimcall, gcsafe.}
-    stamp*: proc (): int {.nimcall, gcsafe.}  ## its settings' version (how songs play):
+    close*: proc (h: pointer) {.cdecl, gcsafe.}
+    stamp*: proc (): int64 {.cdecl, gcsafe.}  ## its settings' version (how songs play):
                               ## what's known of a song is kept while it's the same
 
   OptionKind* = enum
@@ -191,6 +213,13 @@ type
     savePlaylists*: proc ()
     tagsChanged*: proc (path: string)       ## its tags (.m2c) rewritten: read again everywhere
     askDelete*: proc (paths: seq[string])   ## deletes files from the disk, asked first
+    # Tags beside a file (.m2c: the player's format), and a module's own.
+    readTags*: proc (path: string): TagFile
+    writeTags*: proc (path: string, tags: Table[string, seq[string]], cleared: seq[string]): string
+                                            ## whole, replacing it; none: removed; "" or the error
+    tagsPath*: proc (path: string): string  ## where a file's .m2c is
+    moduleTags*: proc (path: string): tuple[artist, date: string]  ## what a tracker module says
+                                            ## of itself (libopenmpt); "" for none
     # Libraries.
     libraryListing*: proc (folder: string): string  ## the library listing that folder alone;
                                             ## "" for none
@@ -200,9 +229,10 @@ type
     walkAgain*: proc (path: string)         ## the Library reads that folder again
     # ReplayGain.
     replayGainMissing*: proc (path: string): bool  ## its gain can be kept (.m2c) and isn't yet
-    analyzeReplayGain*: proc (path: string, done: proc ()): ReplayGainJob  ## Analyze and
-                                            ## Apply as Track, without messages of its own,
-                                            ## after the user's analysis; done once over
+    analyzeReplayGain*: proc (path: string, started, done: proc ()): ReplayGainJob  ## Analyze
+                                            ## and Apply as Track, without messages of its own,
+                                            ## after the user's analysis: started as it begins,
+                                            ## done once over (either may be nil)
     cancelReplayGain*: proc (job: ReplayGainJob)  ## done isn't called then
     # Settings, kept in the config by plugin id.
     setting*: proc (key: string): JsonNode  ## nil when not set
@@ -216,6 +246,20 @@ type
     isOn*: proc (): bool                    ## turned on in View > Plugins...
     # For test scripts.
     pluginsOn*: proc (): seq[string]        ## the ids of the plugins turned on
+
+# --- decoders ----------------------------------------------------------------------
+
+proc text(a: openArray[char]): string =
+  for c in a:
+    if c == '\0': break
+    result.add c
+
+proc toInfo*(c: CDecodedInfo): DecodedInfo =
+  ## A probe's answer with the strings of Nim's (the calling thread's).
+  DecodedInfo(ok: c.ok, rate: c.rate, channels: c.channels, song: c.song, songs: c.songs,
+    samples: c.samples, played: c.played, loops: c.loops, loopStart: c.loopStart,
+    loopEnd: c.loopEnd, bitrate: c.bitrate, codec: c.codec.text, layout: c.layout.text,
+    format: c.format.text, name: c.name.text)
 
 # --- menus -------------------------------------------------------------------------
 

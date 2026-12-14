@@ -11,7 +11,7 @@
 ## and at once as playback changes or one of its items is picked.
 
 import std/[os, strutils, strformat, sequtils, sets, times, json]
-import ../../hostapi
+import hostapi
 import modarchive
 
 const
@@ -165,7 +165,7 @@ proc measure(m: ModArc) =
   ## the one fetched ahead, or plays (a link's).
   if m.measuring.len == 0 or m.rg != nil: return
   let pick = m.measuring[0].pick
-  m.rg = m.host.analyzeReplayGain(m.measuring[0].module.path, proc () =
+  m.rg = m.host.analyzeReplayGain(m.measuring[0].module.path, nil, proc () =
     m.rg = nil
     if m.measuring.len == 0: return
     let (module, pick) = m.measuring[0]
@@ -515,6 +515,7 @@ proc scriptStep(m: ModArc, cmd: string, args: seq[string]): bool =
   else: false
 
 proc newModArchivePlugin*(host: Host): Plugin =
+  useHost(host)
   let m = ModArc(host: host)
   migrateSettings(host)
   if host.isOn(): m.wake()

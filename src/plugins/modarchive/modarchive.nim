@@ -35,8 +35,24 @@
 import std/[os, osproc, strutils, strformat, sequtils, algorithm, sets, tables, times, uri]
 from std/unicode import Rune, `$`
 import zippy/ziparchives
-import ../../m2c
-from ../../tracker import moduleTags
+import hostapi
+
+var host: Host  ## the player: the songs' tags go through it (useHost)
+
+proc useHost*(h: Host) = host = h
+
+proc readSide(path: string): TagFile = host.readTags(path)
+
+proc writeSide(path: string, tags: Table[string, seq[string]], cleared: seq[string]): string =
+  host.writeTags(path, tags, cleared)
+
+proc sidePath(path: string): string = host.tagsPath(path)
+
+proc moduleTags(path: string): tuple[artist, date: string] = host.moduleTags(path)
+
+proc sideDir(): string =
+  ## The name of the folder the player keeps .m2c files in, beside the files.
+  host.tagsPath("/x/file").parentDir.extractFilename
 
 const
   Site* = "https://modarchive.org/"
@@ -132,7 +148,7 @@ proc readKnown() =
         let id = idOnDisk(f)
         if id > 0: known[f] = id
     for kind, dir in walkDir(root):
-      if kind != pcDir or dir.extractFilename == SideDir: continue
+      if kind != pcDir or dir.extractFilename == sideDir(): continue
       for f in modulesIn(dir):
         let id = idOnDisk(f)
         if id > 0: known[f] = id
@@ -749,7 +765,7 @@ proc prune*(keep: HashSet[string], keepPlayed: bool, limit = KeptBytes) =
     if not dirExists(root): continue
     var dirs = @[root]
     for kind, dir in walkDir(root):
-      if kind == pcDir and dir.extractFilename != SideDir: dirs.add dir
+      if kind == pcDir and dir.extractFilename != sideDir(): dirs.add dir
     for dir in dirs:
       for f in modulesIn(dir):
         var size = try: getFileSize(f) except OSError: 0'i64

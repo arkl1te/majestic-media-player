@@ -7,9 +7,29 @@ BIN      := majestic-media-player
 SRC      := src/majestic.nim
 NIMFLAGS ?= -d:release
 
-.PHONY: all deps run debug clean
+.PHONY: all deps run debug clean plugins
 
-all: $(BIN)
+all: $(BIN) plugins
+
+# Plugins: libraries built in place (plugins/<id>/<id>.so), loaded by the
+# player through the plugin interface (sdk/mmp_plugin.h). Built with their own
+# Nim runtime: no main, no signal handlers of their own (the player's crash
+# log keeps its), malloc for memory (threads of the player's call in), and
+# mmp_plugin_init the only symbol they show.
+PLUGINS      := gameaudio
+PLUGIN_EXT   := so
+PLUGIN_FLAGS := -d:release --app:lib --noMain -d:useMalloc -d:noSignalHandler --hints:off \
+                --passC:-fvisibility=hidden --passL:-Wl,--version-script=$(CURDIR)/sdk/exports.map
+PLUGIN_LIBS  := $(foreach p,$(PLUGINS),plugins/$(p)/$(p).$(PLUGIN_EXT))
+
+plugins: $(PLUGIN_LIBS)
+
+# Each one after the player (vgmstream, Game Audio's, is built with it).
+define plugin_rule
+plugins/$(1)/$(1).$(PLUGIN_EXT): $$(wildcard plugins/$(1)/src/*.nim) $$(wildcard sdk/*) deps.lock | $(BIN)
+	$$(NIM) c $$(PLUGIN_FLAGS) -o:$$@ plugins/$(1)/src/$(1).nim
+endef
+$(foreach p,$(PLUGINS) testplug,$(eval $(call plugin_rule,$(p))))
 
 # tools/build.sh fetches deps when deps.lock changed, then compiles, showing a
 # progress bar per package / build phase plus an overall bar.
@@ -17,7 +37,7 @@ deps:
 	./tools/fetch_deps.sh
 	touch vendor/.stamp
 
-$(BIN): VERSION deps.lock $(wildcard tools/*.sh) $(wildcard patches/*.patch) $(wildcard src/*.nim) $(wildcard src/*/*.nim) $(wildcard src/*/*/*.nim) $(wildcard assets/presets/*) assets/fonts/IBMPlexSans-Regular.ttf
+$(BIN): VERSION deps.lock $(wildcard sdk/*.nim) $(wildcard tools/*.sh) $(wildcard patches/*.patch) $(wildcard src/*.nim) $(wildcard src/*/*.nim) $(wildcard src/*/*/*.nim) $(wildcard assets/presets/*) assets/fonts/IBMPlexSans-Regular.ttf
 	@./tools/build.sh $(NIM) c $(NIMFLAGS) -o:$(BIN) $(SRC)
 
 debug:
@@ -40,9 +60,14 @@ APPDIR  := $(PREFIX)/share/applications
 ICONDIR := $(PREFIX)/share/icons/hicolor
 DESKTOP := majestic-media-player.desktop
 
+PLUGINDIR := $(PREFIX)/share/majestic-media-player/plugins
+
 .PHONY: install uninstall
-install: $(BIN)
+install: $(BIN) plugins
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(BIN)
+	for p in $(PLUGINS); do \
+	  install -Dm644 plugins/$$p/$$p.$(PLUGIN_EXT) $(DESTDIR)$(PLUGINDIR)/$$p/$$p.$(PLUGIN_EXT) || exit 1; \
+	done
 	install -dm755 $(DESTDIR)$(APPDIR)
 	sed -e 's|^Exec=majestic-media-player|Exec=$(BINDIR)/$(BIN)|' \
 	    -e '/^Exec=/i TryExec=$(BINDIR)/$(BIN)' \

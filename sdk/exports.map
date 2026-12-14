@@ -1,0 +1,5 @@
+/* A plugin library exports its entry point alone (GNU ld version script). */
+{
+  global: mmp_plugin_init;
+  local: *;
+};

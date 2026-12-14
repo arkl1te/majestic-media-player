@@ -23,10 +23,10 @@ type
   Hot* = object
     ## A decoder's procs for the streams, apart from its strings: read from
     ## threads that aren't Nim's (mpv's) without touching Nim's memory.
-    open*: proc (file: cstring, song: cint, fmt: var DecodedFormat): pointer {.nimcall, gcsafe.}
-    render*: proc (h: pointer, buf: var pointer): int {.nimcall, gcsafe.}
-    seek*: proc (h: pointer, frame: int64, ended: bool) {.nimcall, gcsafe.}
-    close*: proc (h: pointer) {.nimcall, gcsafe.}
+    open*: proc (file: cstring, song: int32, fmt: ptr DecodedFormat): pointer {.cdecl, gcsafe.}
+    render*: proc (h: pointer, buf: ptr pointer): int64 {.cdecl, gcsafe.}
+    seek*: proc (h: pointer, frame: int64, ended: bool) {.cdecl, gcsafe.}
+    close*: proc (h: pointer) {.cdecl, gcsafe.}
 
 var
   registry: seq[tuple[id: string, d: Decoder]]
@@ -151,7 +151,9 @@ proc probe*(entry: string): DecodedInfo {.gcsafe.} =
   let file = if f.len > 0: f else: entry
   let i = file.decoderOf
   if i < 0 or file.len == 0: return
-  {.cast(gcsafe).}: result = registry[i].d.probe(file, n)
+  var c = CDecodedInfo(size: uint32(sizeof(CDecodedInfo)))
+  {.cast(gcsafe).}:
+    if registry[i].d.probe(file.cstring, int32(n), c.addr): result = c.toInfo
 
 proc duration*(i: DecodedInfo): float =
   ## Seconds it plays for, loops and fade included; 0 unknown.
@@ -168,7 +170,7 @@ proc stampOf(file: string): float =
 
 proc settingsOf(entry: string): int =
   let i = entry.entryFile.decoderOf
-  if i >= 0 and registry[i].d.stamp != nil: registry[i].d.stamp() else: 0
+  if i >= 0 and registry[i].d.stamp != nil: int(registry[i].d.stamp()) else: 0
 
 proc info*(entry: string): DecodedInfo =
   ## probe, kept until the file or its decoder's settings change (the app's
