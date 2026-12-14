@@ -15,7 +15,9 @@ from assoc import loadAssocItems, updateRegistration
 import wsaud, m2c, vgm
 from loopclips import nil  # its request/poll/cancel would clash with waveform's
 import plugins
-from modarchive import nil  # its poll/cancel/running would clash with others'
+import hostapi
+from std/json import JsonNode
+from plugins/modarchive/plugin import newModArchivePlugin
 from trash import nil  # its poll/running would clash with others'
 from folderpics import formatTitle, fileFields
 from std/uri import encodeUrl, decodeUrl, parseUri, decodeQuery, UriParseError
@@ -173,46 +175,20 @@ type
   AfterCurrent = enum
     acOff, acStop, acPause  ## the Stop and Pause buttons' "... after current": one at a time
 
-  PluginHooks = object
-    ## What a plugin (plugins) adds to the player, each nil for nothing;
-    ## called only while it's turned on in View > Plugins...
-    id: string
-    runMenu: proc (m: MenuNode)       ## fills its submenu of Run
-    videoMenu: proc (m: MenuNode)     ## contextual items on top of the video's menu
-    playlistMenu: proc (m: MenuNode, paths: seq[string])  ## and of the playlist's and the Library's
-                                      ## files' menus, for those entries
-    next: proc (ended: bool): bool    ## Next pressed, or the playing playlist over (ended):
-                                      ## true when it takes it on
-    takeLinks: proc (links: seq[string]): seq[string]  ## links dropped: those it leaves
-                                      ## to open as usual (the rest it acts on)
-    tick: proc ()                     ## every iteration
-    turnedOn: proc ()                 ## turned on in View > Plugins...
-    turnedOff: proc ()                ## turned off in View > Plugins...
+  PluginTimer = object
+    ## A plugin's timer (Host.timer): cb runs once, at `due`.
+    id: int
+    owner: string             ## the plugin's id
+    due: float
+    cb: proc ()
 
-  ModArc = ref object
-    ## The ModArchive Music plugin (modarchive).
-    playing: bool                     ## Run > ModArchive Music > Play is on
-    job: modarchive.FetchJob          ## a random module being fetched
-    pick: modarchive.FetchJob         ## a module a dropped link named, to play once fetched
-    ready: modarchive.Module          ## fetched ahead, in no playlist yet (id 0: none)
-    want: bool                        ## one is to play as soon as it's fetched
-    failures: int                     ## fetches failed in a row
-    retryAt: float                    ## no fetch before then, after a failure
-    measuring: seq[tuple[module: modarchive.Module, pick: bool]]  ## fetched, their ReplayGain
-                                      ## to analyze first (Analyze and Apply ReplayGain); pick:
-                                      ## a dropped link's, to play then, else to be `ready`
-    rg: RgJob                         ## the analysis of measuring[0], once under way
-    old: seq[tuple[id: int, path: string]]  ## songs kept as older versions kept them, to move
-    oldRead: bool                     ## those looked for (once a run)
-    info: modarchive.InfoJob          ## the page of one of them being read
-    infoAt: float                     ## the next page read no sooner (a second apart)
-    infoFails: int                    ## pages that couldn't be had, in a row
-    moved: int                        ## songs moved since the playlists were last saved
-    refreshing: seq[tuple[id: int, path: string]]  ## Refresh Tags from ModArchive: songs whose page
-                                      ## is still to be read, the first being read
-    refreshJob: modarchive.InfoJob    ## that page
-    refreshAt: float                  ## the next page read no sooner (a second apart)
-    refreshed: tuple[done, failed, total: int]  ## of the songs asked for since the list was empty
+  PluginRg = object
+    ## A plugin's ReplayGain analysis (Host.analyzeReplayGain), waiting for
+    ## the user's own to end, then under way as a.rgJob (rg).
+    path: string
+    job: ReplayGainJob
+    rg: RgJob
+    done: proc ()
 
   LibCtx = enum
     lcLibrary, lcFolder, lcBlank, lcFiles, lcHeader  ## where in the Library panel its menu was opened
@@ -896,8 +872,11 @@ type
     plugWin: Window
     plugSk: Silky
     plugUi: Ui
-    plugins: seq[PluginHooks] ## every plugin's hooks, whether it's on or not (pluginsOn)
-    modArc: ModArc
+    plugins: seq[Plugin]      ## every plugin, whether it's on or not (pluginsOn)
+    pluginTimers: seq[PluginTimer]
+    pluginTimerId: int        ## the last timer's id
+    pluginRg: seq[PluginRg]   ## the plugins' analyses, first come first
+    playSig: string           ## playback as plugins were last told of it (playbackChanged)
     syncWin: Window
     syncSk: Silky
     syncUi: Ui
@@ -3735,21 +3714,39 @@ proc playFolderFile(a: App, f: string) =
   else:
     a.inTab(s): go()
 
-proc pluginsOn(a: App): seq[PluginHooks] =
+proc pluginsOn(a: App): seq[Plugin] =
   ## The plugins turned on in View > Plugins...
   a.plugins.filterIt(a.cfg.pluginOn(it.id))
 
-proc pluginsNext(a: App, ended: bool): bool =
-  ## Next, or the end of the playing playlist (ended): a plugin turned on
-  ## may take it on (ModArchive Music's next random song).
+proc pluginsNext(a: App, reason: NextReason, path = ""): bool =
+  ## Next, the end of the playing playlist, or the file playing deleted
+  ## (path): a plugin turned on may take it on (ModArchive Music's next
+  ## random song).
   for p in a.pluginsOn:
-    if p.next != nil and p.next(ended): return true
+    if p.next != nil and p.next(reason, path): return true
+
+proc ownedFile(a: App, path: string): bool =
+  ## A plugin's own file (one it fetched): deleted for good, not trashed;
+  ## its plugin turned on or not.
+  for p in a.plugins:
+    if p.owns != nil and p.owns(path): return true
+
+proc deleteOwned(a: App, path: string) =
+  for p in a.plugins:
+    if p.owns != nil and p.owns(path):
+      if p.deleteOwned != nil: p.deleteOwned(path)
+      return
+
+proc pluginLocates(a: App, path: string): bool =
+  ## The Library's cursor goes to it as the Library shows (a plugin's file).
+  for p in a.plugins:
+    if p.locate != nil and p.locate(path): return true
 
 proc navigateLocal(a: App, dir: int) =
   ## Previous/next: walks the playing playlist (the queue first, going on),
   ## or the folder when the file is all it holds. A plugin may take Next on.
   if dir > 0 and a.playQueued(): return
-  if dir > 0 and a.pluginsNext(false): return
+  if dir > 0 and a.pluginsNext(nrNext): return
   var folder = false
   a.inPlaying:
     if a.playlist.len > 1:
@@ -4506,97 +4503,26 @@ proc openInBrowser(a: App, url: string) =
   when defined(windows): a.spawn("explorer.exe", url)
   else: a.spawn("xdg-open", url)
 
-# --- plugins: ModArchive Music --------------------------------------------------
-# Random modules from modarchive.org (modarchive), each fetched into the cache
-# and put at the end of the Default playlist: at once when Play is turned on,
-# then one ahead while a song plays (fetched as it starts, added as it's about
-# to end, for the playlist to go on to it), or as Next is pressed on the last.
-
-const ModArcAhead = 10.0
-  ## Seconds before a song's end that the next one goes in the playlist.
-
-proc modArcLast(a: App): bool =
-  ## A module from the archive plays, the last entry of the Default playlist
-  ## (the playlist would end with it), nothing queued after it.
-  let ti = a.tabPlaying
-  if ti notin 0 ..< a.tabs.len or not a.tabs[ti].scratch or a.queue.len > 0: return
-  modarchive.moduleIdOf(a.playingEntry) > 0 and a.playingIndex == a.playingCount - 1
-
-proc modArcKept(a: App): HashSet[string] =
-  ## The modules the cache keeps: those in a playlist, and the one fetched ahead.
-  for i in 0 ..< a.tabs.len:
-    for e in a.tabEntries(i):
-      if modarchive.moduleIdOf(e) > 0: result.incl e
-  if a.modArc.ready.id != 0: result.incl a.modArc.ready.path
-  for x in a.modArc.measuring: result.incl x.module.path
-
-proc modArcLibrary(a: App): int =
-  ## The ModArchive library (Keep Played Songs in a Library): the one
-  ## listing the played modules' folder alone; -1 for none.
-  let root = modarchive.cacheRoot().normPath
-  for i, l in a.cfg.libraries:
-    if l.paths.len == 1 and l.paths[0].normPath == root: return i
-  -1
-
-proc modArcAdd(a: App, module: modarchive.Module, play: bool) =
-  ## A module goes at the end of the Default playlist, and plays when `play`:
-  ## kept with those played from now on (settle), and so in the ModArchive
-  ## library, if there's one.
-  if a.editLocked: return
-  var module = module
-  let was = module.path
-  modarchive.settle(module)
-  if module.path != was and a.modArcLibrary >= 0:
-    a.library.walkAgain(modarchive.cacheRoot())
-  let path = module.path
-  let title = module.title
-  let s = a.scratchTab
-  a.inTab(s):
-    let i = a.insertEntries(@[path], label = "ModArchive: add")
-    if play: a.playIndex(i)
-  if play and title.len > 0: a.osd("ModArchive: " & title, 3)
-
-proc modArcDeliver(a: App, play: bool) =
-  ## The module fetched ahead goes at the end of the Default playlist, and
-  ## plays when `play`.
-  let m = a.modArc
-  if m.ready.id == 0 or a.editLocked: return
-  let module = m.ready
-  m.ready = modarchive.Module()
-  a.modArcAdd(module, play)
+# --- plugins: the player as they see it -------------------------------------------
+# Each plugin gets a Host (hostapi) bound to its id: what it may ask of the
+# player, as verbs and copies of the player's state.
 
 proc saveReplayGain(a: App, mode: RgMode, files: seq[string], quiet = false)  # below
 proc cancelReplayGain(a: App)  # below
+proc askTrash(a: App, sel: seq[string])  # below
 
-proc modArcMeasures(a: App, module: modarchive.Module): bool =
-  ## Analyze and Apply ReplayGain is on, and the song has no values yet (in
-  ## its .m2c: modules keep no tags).
-  a.cfg.modArcReplayGain and canWriteGain(module.path) and
-    "REPLAYGAIN_TRACK_GAIN" notin readSide(module.path).tags
+proc addPluginMenu(m: MenuNode, pm: PluginMenu) =
+  ## A plugin's menu (hostapi) as the player's own.
+  for c in pm.children:
+    case c.kind
+    of pmItem: m.item(c.label, enabled = c.enabled, action = c.action)
+    of pmCheck: m.check(c.label, checked = c.checked, enabled = c.enabled, action = c.action)
+    of pmSeparator: m.sep()
+    of pmSub: m.sub(c.label, c.enabled).addPluginMenu(c)
 
-proc modArcMeasure(a: App) =
-  ## The songs fetched whose ReplayGain is analyzed and applied before they
-  ## play: one at a time, as Analyze and Apply as Track does, after any
-  ## analysis of the user's. Done (or failed, or cancelled), a song becomes
-  ## the one fetched ahead, or plays (a dropped link's).
-  let m = a.modArc
-  if m.measuring.len == 0: return
-  if m.rg != nil:
-    if not m.rg.done: return  # pollReplayGain polls it, as a.rgJob
-    m.rg = nil
-    let (module, pick) = m.measuring[0]
-    m.measuring.delete(0)
-    if pick: a.modArcAdd(module, play = true) else: m.ready = module
-    return
-  if a.rgJob.running: return  # the user's own first
-  let (module, pick) = m.measuring[0]
-  a.saveReplayGain(rmTrack, @[module.path], quiet = true)
-  m.rg = a.rgJob
-  if pick or m.want: a.osd("ModArchive: analyzing ReplayGain...", 3)
-
-proc modArcMoved(a: App, was, path: string) =
-  ## A song kept moved (modarchive.migrate): the playlists' entries, the
-  ## queue's and the Library follow it.
+proc pluginFileMoved(a: App, was, path: string) =
+  ## A plugin's file moved: the playlists' entries, the queue's and the
+  ## media info follow it.
   for i in 0 ..< a.tabs.len:
     if i == a.tabView:
       for e in a.playlist.mitems:
@@ -4607,49 +4533,9 @@ proc modArcMoved(a: App, was, path: string) =
   for q in a.queue.mitems:
     if q.path == was: q.path = path
   a.mediaInfo.del was
-  inc a.modArc.moved
 
-proc modArcMigrate(a: App) =
-  ## The songs older versions kept (a folder named by each one's id, no tags
-  ## of their own): one at a time, a second apart, each one's page read for
-  ## its id, artist... (its .m2c) and the year it was uploaded, where it
-  ## moves (modarchive.migrate). One fetched ahead, unplayed, goes. The song
-  ## playing waits for another to play.
-  let m = a.modArc
-  if not m.oldRead:
-    m.oldRead = true
-    let keep = a.modArcKept
-    for (id, path) in modarchive.oldKept():
-      if path.parentDir.parentDir == modarchive.aheadRoot() and path notin keep:
-        modarchive.forget(path)
-      else: m.old.add (id, path)
-  if m.info != nil:
-    if not modarchive.poll(m.info): return
-    let j = m.info
-    m.info = nil
-    m.infoAt = now() + 1.0
-    if j.failed:
-      # Unreachable: tried again on the next run.
-      inc m.infoFails
-      if m.infoFails >= 3: m.old.setLen 0
-    elif j.path == a.player.path: m.old.add (j.id, j.path)
-    else:
-      m.infoFails = 0
-      let path = modarchive.migrate(j.path, j.id, j.info)
-      if path != j.path: a.modArcMoved(j.path, path)
-  if m.moved > 0 and (m.old.len == 0 or m.moved >= 20):
-    m.moved = 0
-    a.savePlaylistStore()
-    if a.modArcLibrary >= 0: a.library.walkAgain(modarchive.cacheRoot())
-  if m.info != nil or m.old.len == 0 or now() < m.infoAt: return
-  for i, (id, path) in m.old:
-    if path == a.player.path: continue
-    m.old.delete(i)
-    if fileExists(path): m.info = modarchive.fetchInfo(id, path)
-    return
-
-proc modArcRetagged(a: App, path: string) =
-  ## A song's .m2c rewritten: the playlist's columns, the Library and the
+proc pluginTagsChanged(a: App, path: string) =
+  ## A file's .m2c rewritten: the playlist's columns, the Library and the
   ## file playing read it again.
   a.mediaInfo.del path
   if a.library != nil: a.library.reprobe(path, sideTime(path))
@@ -4657,296 +4543,111 @@ proc modArcRetagged(a: App, path: string) =
     a.sideFor = ""
     a.updateTitle()
 
-proc modArcRefresh(a: App, paths: seq[string]) =
-  ## Refresh Tags from ModArchive: each song's page read again, a second
-  ## apart (modArcRefreshTick), what it says going over the song's tags
-  ## (modarchive.refreshInfo).
-  let m = a.modArc
-  if m.refreshing.len == 0: m.refreshed = (0, 0, 0)
-  var n = 0
-  for p in paths:
-    let id = modarchive.moduleIdOf(p)
-    if id == 0 or m.refreshing.anyIt(it.path == p): continue
-    m.refreshing.add (id, p)
-    inc n
-  if n == 0: return
-  m.refreshed.total += n
-  a.osd("ModArchive: refreshing the tags of " & (if n == 1: paths[0].extractFilename
-    else: countLabel(n, "song")) & "...", 3)
-
-proc modArcRefreshTick(a: App) =
-  let m = a.modArc
-  if m.refreshJob != nil:
-    if not modarchive.poll(m.refreshJob): return
-    let j = m.refreshJob
-    m.refreshJob = nil
-    m.refreshAt = now() + 1.0
-    if m.refreshing.len > 0 and m.refreshing[0].path == j.path: m.refreshing.delete(0)
-    if j.failed or not j.info.found: inc m.refreshed.failed
-    else:
-      # The song playing keeps its folder (Windows: mpv has it open).
-      let (path, error) = modarchive.refreshInfo(j.path, j.id, j.info, move = j.path != a.player.path)
-      if error.len > 0: inc m.refreshed.failed
-      else:
-        inc m.refreshed.done
-        if path != j.path: a.modArcMoved(j.path, path)  # saved by modArcMigrate
-        a.modArcRetagged(path)
-    let r = m.refreshed
-    if m.refreshing.len > 0:
-      a.osd(&"ModArchive: refreshing tags ({r.done + r.failed + 1}/{r.total})...", 3)
-    elif r.failed == 0:
-      a.osd("ModArchive: refreshed the tags of " &
-        (if r.total == 1: j.path.extractFilename else: countLabel(r.total, "song")), 3)
-    else:
-      a.osd(&"ModArchive: refreshed the tags of {r.done} of {countLabel(r.total, \"song\")}; " &
-        (if r.failed == 1: "a page" else: $r.failed & " pages") & " couldn't be read", OsdError)
+proc pluginReplayGain(a: App) =
+  ## The plugins' analyses, one at a time after the user's own: done (or
+  ## failed, or cancelled), the plugin is told.
+  if a.pluginRg.len == 0: return
+  let x = a.pluginRg[0]
+  if x.job.started:
+    if x.rg != nil and not x.rg.done: return  # pollReplayGain polls it, as a.rgJob
+    x.job.done = true
+    a.pluginRg.delete(0)
+    if x.done != nil: x.done()
     return
-  if m.refreshing.len == 0 or now() < m.refreshAt: return
-  let (id, path) = m.refreshing[0]
-  m.refreshJob = modarchive.fetchInfo(id, path)
+  if a.rgJob.running: return  # the user's own first
+  a.saveReplayGain(rmTrack, @[x.path], quiet = true)
+  a.pluginRg[0].rg = a.rgJob
+  x.job.started = true
 
-proc modArcTick(a: App) =
-  let m = a.modArc
-  a.modArcRefreshTick()
-  # A module a dropped link named: it plays as it comes (its ReplayGain
-  # analyzed first, when asked to).
-  if modarchive.poll(m.pick):
-    let j = m.pick
-    m.pick = nil
-    if j.error.len == 0:
-      if a.modArcMeasures(j.module): m.measuring.add (j.module, true)
-      else: a.modArcAdd(j.module, play = true)
-      modarchive.prune(a.modArcKept, a.modArcLibrary >= 0)
-    else: a.osd("ModArchive: " & j.error, OsdError)
-  if modarchive.poll(m.job):
-    let j = m.job
-    m.job = nil
-    if j.error.len == 0:
-      if a.modArcMeasures(j.module): m.measuring.add (j.module, false)
-      else: m.ready = j.module
-      m.failures = 0
-      modarchive.prune(a.modArcKept, a.modArcLibrary >= 0)
-    elif m.playing:
-      inc m.failures
-      m.retryAt = now() + min(60.0, 5.0 * m.failures.float)
-      if m.failures >= 5:
-        m.playing = false
-        m.want = false
-        a.osd("ModArchive: " & j.error & "; gave up", OsdError)
-      elif m.want: a.osd("ModArchive: " & j.error & "; trying again...", OsdError)
-  a.modArcMeasure()
-  a.modArcMigrate()
-  # Left on (modArcRadio) and one of its songs plays again from the Default
-  # playlist (Play after a restart, or picked there): it goes on as it was,
-  # the next song fetched ahead, none played now.
-  if not m.playing and a.cfg.modArcRadio and a.player.playing and not a.editLocked and
-     a.tabPlaying in 0 ..< a.tabs.len and a.tabs[a.tabPlaying].scratch and
-     modarchive.moduleIdOf(a.playingEntry) > 0:
-    (m.playing, m.failures, m.retryAt) = (true, 0, 0.0)
-    a.osd("ModArchive: radio resumed")
-  if not m.playing: return
-  if m.ready.id == 0:
-    if m.job == nil and not m.measuring.anyIt(not it.pick) and now() >= m.retryAt:
-      m.job = modarchive.fetchRandom()
-    return
-  if m.want:
-    m.want = false
-    a.modArcDeliver(play = true)
-  elif a.modArcLast and not a.fileLoops:
-    # About to end: the next one goes in, the playlist goes on to it.
-    let p = a.player
-    if p.loaded and not p.stopped and p.duration > 0 and
-       (p.duration - p.timePos) / max(p.speed, 0.01) < ModArcAhead:
-      a.modArcDeliver(play = false)
+proc dropPluginTimers(a: App, id: string) =
+  var keep: seq[PluginTimer]
+  for t in a.pluginTimers:
+    if t.owner != id: keep.add t
+  a.pluginTimers = keep
 
-proc modArcRandomNow(a: App) =
-  ## A random song plays now: the one fetched ahead, else the next fetched.
-  let m = a.modArc
-  if m.ready.id != 0: a.modArcDeliver(play = true)
-  else:
-    m.want = true
-    m.retryAt = 0
-    a.osd("ModArchive: finding a random song...", 3)
+proc newHost(a: App, id: string): Host =
+  Host(
+    osd: proc (text: string, secs: float) = a.osd(text, secs),
+    osdErrorSecs: OsdError,
+    openExternally: proc (target: string) =
+      when defined(windows): a.spawn("explorer.exe", target)
+      else: a.spawn("xdg-open", target),
+    player: proc (): PlayerState =
+      let p = a.player
+      PlayerState(loaded: p.loaded, playing: p.playing, stopped: p.stopped, fileLoops: a.fileLoops,
+        path: p.path, entry: a.playingEntry, timePos: p.timePos, duration: p.duration, speed: p.speed),
+    place: proc (): PlayingPlace =
+      let ti = a.tabPlaying
+      PlayingPlace(tab: ti, defaultTab: a.scratchTab, inDefault: ti in 0 ..< a.tabs.len and a.tabs[ti].scratch,
+        index: a.playingIndex, count: a.playingCount, queued: a.queue.len),
+    playlistLocked: proc (): bool = a.playlistLocked,
+    editLocked: proc (): bool = a.editLocked,
+    entries: proc (tab: int): seq[string] = a.tabEntries(tab),
+    playlistCount: proc (): int = a.tabs.len,
+    addToDefault: proc (path, undoLabel: string, play: bool) =
+      a.inTab(a.scratchTab):
+        let i = a.insertEntries(@[path], label = undoLabel)
+        if play: a.playIndex(i),
+    clearDefault: proc (undoLabel: string) =
+      a.inTab(a.scratchTab):
+        a.undoPoint(undoLabel)
+        a.playlist.setLen 0
+        a.plIndex = -1
+        a.selectOnly(-1),
+    fileMoved: proc (was, path: string) = a.pluginFileMoved(was, path),
+    savePlaylists: proc () = a.savePlaylistStore(),
+    tagsChanged: proc (path: string) = a.pluginTagsChanged(path),
+    askDelete: proc (paths: seq[string]) = a.askTrash(paths),
+    libraryListing: proc (folder: string): string =
+      let root = folder.normPath
+      for l in a.cfg.libraries:
+        if l.paths.len == 1 and l.paths[0].normPath == root: return l.name,
+    addLibrary: proc (name: string, paths: seq[string], flat: bool): string =
+      result = uniqueName(a.cfg.libraries.mapIt(it.name), name)
+      var l = Library(name: result, kind: lkAudio, paths: paths)
+      if flat: l.grouping = lgFlat
+      a.cfg.libraries.add l
+      a.cfg.save()
+      a.library.configure(a.cfg.libraries),
+    removeLibrary: proc (name: string) =
+      for i, l in a.cfg.libraries:
+        if l.name == name:
+          a.cfg.libraries.delete(i)
+          a.cfg.save()
+          a.library.configure(a.cfg.libraries)
+          return,
+    walkAgain: proc (path: string) = a.library.walkAgain(path),
+    replayGainMissing: proc (path: string): bool =
+      canWriteGain(path) and "REPLAYGAIN_TRACK_GAIN" notin readSide(path).tags,
+    analyzeReplayGain: proc (path: string, done: proc ()): ReplayGainJob =
+      result = ReplayGainJob()
+      a.pluginRg.add PluginRg(path: path, job: result, done: done)
+      a.pluginReplayGain(),
+    cancelReplayGain: proc (job: ReplayGainJob) =
+      for i, x in a.pluginRg:
+        if x.job == job:
+          if x.job.started and x.rg != nil and a.rgJob == x.rg: a.cancelReplayGain()
+          job.done = true
+          a.pluginRg.delete(i)
+          return,
+    setting: proc (key: string): JsonNode = a.cfg.pluginSetting(id, key),
+    setSetting: proc (key: string, value: JsonNode) =
+      a.cfg.setPluginSetting(id, key, value)
+      a.cfg.save(),
+    legacySetting: proc (key: string): JsonNode = legacyConfigKey(key),
+    timer: proc (after: float, cb: proc ()): int =
+      inc a.pluginTimerId
+      a.pluginTimers.add PluginTimer(id: a.pluginTimerId, owner: id, due: now() + after, cb: cb)
+      a.pluginTimerId,
+    cancelTimer: proc (tid: int) =
+      for i, t in a.pluginTimers:
+        if t.id == tid:
+          a.pluginTimers.delete(i)
+          return,
+    isOn: proc (): bool = a.cfg.pluginOn(id),
+    pluginsOn: proc (): seq[string] = a.pluginsOn.mapIt(it.id))
 
-proc modArcFresh(a: App) =
-  ## Keep the Default Playlist off: the Default playlist empties (one undo
-  ## step) before the plugin starts in it. What plays goes on until its
-  ## first song comes.
-  if a.cfg.modArcKeepDefault: return
-  let s = a.scratchTab
-  if a.tabLen(s) == 0: return
-  a.inTab(s):
-    a.undoPoint("ModArchive: clear")
-    a.playlist.setLen 0
-    a.plIndex = -1
-    a.selectOnly(-1)
-
-proc modArcPlay(a: App, on: bool, random = true, remember = true) =
-  ## Run > ModArchive Music > Play: on, a random song plays at once (unless
-  ## not `random`: a dropped link's module is to play instead). Remembered
-  ## (modArcRadio) unless the plugin itself is being turned off.
-  let m = a.modArc
-  if on and a.editLocked:
-    a.osd("The playlist follows the synchronized group's master")
-    return
-  m.playing = on
-  if remember and a.cfg.modArcRadio != on:
-    a.cfg.modArcRadio = on
-    a.cfg.save()
-  m.failures = 0
-  m.retryAt = 0
-  if on:
-    if random:
-      a.modArcFresh()
-      a.modArcRandomNow()
-  else:
-    m.want = false
-    modarchive.cancel(m.job)
-    modarchive.cancel(m.pick)
-    m.job = nil
-    m.pick = nil
-    # Songs waiting on their ReplayGain go too (kept in the cache).
-    if m.rg != nil and a.rgJob == m.rg: a.cancelReplayGain()
-    m.rg = nil
-    m.measuring.setLen 0
-    a.osd("ModArchive: off")
-
-proc modArcTakeLinks(a: App, links: seq[string]): seq[string] =
-  ## Links to modarchive.org dropped on the player: Play on, and the module
-  ## one names plays (fetched first), else a random one; the others are left.
-  var ids: seq[int]
-  for l in links:
-    let id = modarchive.linkModuleId(l)
-    if id < 0: result.add l
-    else: ids.add id
-  if ids.len == 0: return
-  let m = a.modArc
-  if a.editLocked:
-    a.osd("The playlist follows the synchronized group's master")
-    return
-  a.modArcFresh()
-  let named = ids.filterIt(it > 0)
-  if named.len > 0:
-    # The first module named; a random one waiting to play gives way to it.
-    if not m.playing: a.modArcPlay(true, random = false)
-    m.want = false
-    modarchive.cancel(m.pick)
-    m.pick = modarchive.fetchModule(named[0])
-    a.osd("ModArchive: fetching module " & $named[0] & "...", 3)
-  elif not m.playing: a.modArcPlay(true)
-  else: a.modArcRandomNow()  # on already: the next random song, now
-
-proc modArcNext(a: App, ended: bool): bool =
-  ## Next on the last song (or its end, should the next one not have come
-  ## in time): the next random one, at once when fetched ahead.
-  let m = a.modArc
-  if not m.playing or not a.modArcLast: return false
-  a.modArcRandomNow()
-  true
-
-proc openSongPages(a: App, paths: seq[string]) =
-  ## Open Song in Browser: the archive's page of each module (10 at most).
-  var n = 0
-  for path in paths:
-    let id = modarchive.moduleIdOf(path)
-    if id == 0: continue
-    a.openInBrowser(modarchive.pageUrl(id))
-    inc n
-    if n == 10: break
-
-proc modArcRemembers(a: App): bool =
-  ## Remove and remember is on: the plugin's songs deleted go in its blacklist.
-  a.cfg.modArcRemember and a.cfg.pluginOn("modarchive")
-
-proc openBlacklist(a: App) =
-  ## See blacklist: the blacklist in the default text editor (made first,
-  ## its header alone, should it not be there).
-  let path = modarchive.ensureBlacklist()
-  when defined(windows): a.spawn("explorer.exe", path)
-  else: a.spawn("xdg-open", path)
-
-proc askTrash(a: App, sel: seq[string])  # below
-
-proc songPagesItem(a: App, m: MenuNode, paths: seq[string]) =
-  ## The plugin's submenu about the songs among paths: their pages, their
-  ## tags read from there again, their deletion and the blacklist.
-  let songs = paths.filterIt(modarchive.moduleIdOf(it) > 0)
-  if songs.len == 0: return
-  let many = if songs.len > 1: &" ({songs.len} songs)" else: ""
-  let s = m.sub("ModArchive plugin")
-  s.item("Open Song in Browser" & (if songs.len > 1: &" ({min(songs.len, 10)} songs)" else: ""),
-    action = proc () = a.openSongPages(songs))
-  s.item("Refresh Tags from ModArchive" & many, action = proc () = a.modArcRefresh(songs))
-  s.sep()
-  s.item("Delete file" & many, enabled = not a.playlistLocked, action = proc () = a.askTrash(songs))
-  # Songs deleted go in the blacklist, never picked at random again.
-  s.check("Remove and remember", checked = a.cfg.modArcRemember, action = proc () =
-    a.cfg.modArcRemember = not a.cfg.modArcRemember
-    a.cfg.save()
-    a.osd("ModArchive: " & (if a.cfg.modArcRemember: "songs deleted go in the blacklist"
-      else: "songs deleted aren't remembered")))
-  s.item("See blacklist", action = proc () = a.openBlacklist())
-
-proc modArcSetLibrary(a: App, on: bool) =
-  ## Keep Played Songs in a Library: the ModArchive library made, listing
-  ## the songs played (their folder), scanned at once; off, it goes (the
-  ## songs stay in the cache, pruned as the rest).
-  let i = a.modArcLibrary
-  if on and i < 0:
-    let root = modarchive.cacheRoot()
-    try: createDir(root) except OSError: discard
-    let name = uniqueName(a.cfg.libraries.mapIt(it.name), "ModArchive")
-    # Each song is in a folder of its own: listed flat, not a header per song.
-    a.cfg.libraries.add Library(name: name, kind: lkAudio, paths: @[root], grouping: lgFlat)
-    a.osd("ModArchive: the songs played are in the " & name & " library", 3)
-  elif not on and i >= 0:
-    let name = a.cfg.libraries[i].name
-    a.cfg.libraries.delete(i)
-    a.osd("ModArchive: removed the " & name & " library", 3)
-  else: return
-  a.cfg.save()
-  a.library.configure(a.cfg.libraries)
-
-proc modArcPlugin(a: App): PluginHooks =
-  a.modArc = ModArc()
-  PluginHooks(id: "modarchive",
-    runMenu: proc (m: MenuNode) =
-      m.check("Play", checked = a.modArc.playing, action = proc () =
-        a.modArcPlay(not a.modArc.playing))
-      m.sep()
-      # Each new song's ReplayGain analyzed and applied before it plays.
-      m.check("Analyze and Apply ReplayGain", checked = a.cfg.modArcReplayGain, action = proc () =
-        a.cfg.modArcReplayGain = not a.cfg.modArcReplayGain
-        a.cfg.save()
-        a.osd("ModArchive: ReplayGain analysis " & (if a.cfg.modArcReplayGain: "on" else: "off")))
-      # The songs played, kept (not pruned) and listed in a library of their own.
-      m.check("Keep Played Songs in a Library", checked = a.modArcLibrary >= 0, action = proc () =
-        a.modArcSetLibrary(a.modArcLibrary < 0))
-      # Off: Play turned on, or a link dropped, empties the Default playlist first.
-      m.check("Keep the Default Playlist", checked = a.cfg.modArcKeepDefault, action = proc () =
-        a.cfg.modArcKeepDefault = not a.cfg.modArcKeepDefault
-        a.cfg.save()
-        a.osd("ModArchive: " & (if a.cfg.modArcKeepDefault: "keeps the Default playlist"
-          else: "empties the Default playlist as it starts"))),
-    videoMenu: proc (m: MenuNode) =
-      if a.player.loaded: a.songPagesItem(m, @[a.player.path]),
-    playlistMenu: proc (m: MenuNode, paths: seq[string]) = a.songPagesItem(m, paths),
-    next: proc (ended: bool): bool = a.modArcNext(ended),
-    takeLinks: proc (links: seq[string]): seq[string] = a.modArcTakeLinks(links),
-    tick: proc () = a.modArcTick(),
-    turnedOff: proc () =
-      if a.modArc.playing: a.modArcPlay(false, remember = false)
-      # Left to move on a run with it on.
-      modarchive.cancel(a.modArc.info)
-      a.modArc.info = nil
-      modarchive.cancel(a.modArc.refreshJob)
-      a.modArc.refreshJob = nil
-      a.modArc.refreshing.setLen 0
-      if a.modArc.moved > 0: a.savePlaylistStore()
-      a.modArc.old.setLen 0
-      (a.modArc.oldRead, a.modArc.moved) = (false, 0))
-
-proc gameAudioPlugin(a: App): PluginHooks =
+proc gameAudioPlugin(a: App): Plugin =
   ## Game Audio (gameaudio): game sound formats through vgmstream (vgm.nim).
   ## Everything it does hangs off vgm.isVgmPath and config.mediaExtensions,
   ## which follow gameAudioOn: turned on or off, the Library walks its
@@ -4955,15 +4656,15 @@ proc gameAudioPlugin(a: App): PluginHooks =
   proc follow() =
     setGameAudioOn(a.cfg.pluginOn("gameaudio"))
     a.library.configure(a.cfg.libraries)
-  PluginHooks(id: "gameaudio", turnedOn: follow, turnedOff: follow)
+  Plugin(id: "gameaudio", turnedOn: follow, turnedOff: follow)
 
 # --- plugins ----------------------------------------------------------------------
 
 proc loadPlugins(a: App) =
-  ## Every plugin's hooks, in Plugins' order (plugins).
+  ## Every plugin, in Plugins' order (plugins).
   for info in Plugins:
     case info.id
-    of "modarchive": a.plugins.add a.modArcPlugin()
+    of "modarchive": a.plugins.add newModArchivePlugin(a.newHost(info.id))
     of "gameaudio": a.plugins.add a.gameAudioPlugin()
     else: discard
 
@@ -4973,6 +4674,8 @@ proc togglePlugin(a: App, id: string) =
   a.cfg.setPluginOn(id, on)
   a.cfg.save()
   a.cfg.followPlugins()
+  if not on:
+    a.dropPluginTimers(id)
   for p in a.plugins:
     if p.id == id:
       let hook = if on: p.turnedOn else: p.turnedOff
@@ -4986,8 +4689,31 @@ proc pluginsTakeLinks(a: App, links: seq[string]): seq[string] =
     if p.takeLinks != nil and result.anyIt(it.contains("://")): result = p.takeLinks(result)
 
 proc tickPlugins(a: App) =
+  ## Every iteration: the plugins told of playback changing, their timers
+  ## due, their analyses, and tick for those that want it.
+  let sig = a.playingEntry & "\0" & $a.player.playing & "\0" & $a.tabPlaying
+  if sig != a.playSig:
+    a.playSig = sig
+    for p in a.pluginsOn:
+      if p.playbackChanged != nil: p.playbackChanged()
+  a.pluginReplayGain()
+  if a.pluginTimers.len > 0:
+    # Those due run; a plugin turned off loses its own (set as it was turned off).
+    let t = now()
+    var due, keep: seq[PluginTimer]
+    for x in a.pluginTimers:
+      if not a.cfg.pluginOn(x.owner): continue
+      if x.due <= t: due.add x else: keep.add x
+    if due.len > 0:
+      a.pluginTimers = keep
+      for x in due: x.cb()
   for p in a.pluginsOn:
     if p.tick != nil: p.tick()
+
+proc pluginsScriptStep(a: App, cmd: string, args: seq[string]): bool =
+  ## A test script's step a plugin knows, turned on or not.
+  for p in a.plugins:
+    if p.scriptStep != nil and p.scriptStep(cmd, args): return true
 
 when defined(windows):
   proc runPowerAction(a: App) =
@@ -5069,7 +4795,7 @@ proc afterEof(a: App) =
     elif a.plIndex + 1 < a.playlist.len:
       a.playIndex(a.plIndex + 1)
     else: over = true
-  if over and not a.pluginsNext(true): a.runAfterPlayback()
+  if over and not a.pluginsNext(nrEnded): a.runAfterPlayback()
 
 proc shortAudioPad(a: App): float =
   ## Seconds of silence owed after this file: it is a very short audio file
@@ -11689,10 +11415,10 @@ proc setLibraryShown(a: App, shown: bool, resize = true) =
   a.libFollow = ""  # one set while hidden: libLocate finds what plays
   if shown:
     a.library.activate()
-    # A ModArchive Music song playing (any file, with Cursor follows
-    # playback): the cursor on it from the start, once the Library lists it.
+    # A plugin's file playing (ModArchive Music's song; any file, with Cursor
+    # follows playback): the cursor on it from the start, once the Library lists it.
     let p = if a.player.loaded: a.player.path else: ""
-    if p.len > 0 and (a.cfg.libraryCursorFollows or modarchive.moduleIdOf(p) > 0):
+    if p.len > 0 and (a.cfg.libraryCursorFollows or a.pluginLocates(p)):
       a.libLocate = p
   else:
     a.libFocused = false
@@ -12523,9 +12249,7 @@ proc leaveFiles(a: App, files: HashSet[string]) =
   while a.trashHeld in files:
     let was = a.player.path
     seen.incl was
-    if a.modArc != nil and a.modArc.playing and modarchive.moduleIdOf(a.trashHeld) > 0:
-      a.modArcRandomNow()
-    else: a.navigate(1)
+    if not a.pluginsNext(nrDeleted, a.trashHeld): a.navigate(1)
     if a.player.path == was or a.player.path in seen:
       a.letGo()
       return
@@ -12588,7 +12312,7 @@ proc trashTick(a: App) =
     var error = ""
     if outright:
       for x in these:
-        modarchive.forget(x.path, remember = a.modArcRemembers)
+        a.deleteOwned(x.path)
         if fileExists(x.path): left.add x.path else: gone.add x.path
     else:
       let j = trash.trashFiles(these.mapIt(it.path))
@@ -12618,7 +12342,7 @@ proc trashLibrary(a: App, files: seq[string]) =
     if a.trashWait.anyIt(it.path == f): continue
     # Windows: a second for mpv to close the one it had open.
     let at = if defined(windows) and f == held: t + 1.0 else: t
-    a.trashWait.add (f, modarchive.moduleIdOf(f) > 0, at, 0)
+    a.trashWait.add (f, a.ownedFile(f), at, 0)
   a.trashTick()
 
 proc askTrash(a: App, sel: seq[string]) =
@@ -12634,7 +12358,7 @@ proc askTrash(a: App, sel: seq[string]) =
     go()
     return
   let one = files.len == 1
-  let cached = files.countIt(modarchive.moduleIdOf(it) > 0)
+  let cached = files.countIt(a.ownedFile(it))
   var text = (if one: "This deletes a file from the disk, not an entry from a playlist:"
               else: "This deletes files from the disk, not entries from a playlist:") & "\n"
   const Shown = 6
@@ -12644,14 +12368,11 @@ proc askTrash(a: App, sel: seq[string]) =
   if cached < files.len:
     text.add "\n\n" & (if one: "It goes to the " & trashBin() & ", where it can be restored from."
       else: "They go to the " & trashBin() & ", where they can be restored from.")
-  if cached > 0:
-    text.add "\n\n" & (if one: "ModArchive Music downloaded it: it's deleted for good."
-      elif cached == files.len: "ModArchive Music downloaded them: they're deleted for good."
-      else: countLabel(cached, "song") & " of them, downloaded by ModArchive Music, " &
-        (if cached == 1: "is" else: "are") & " deleted for good.")
-    if a.modArcRemembers:
-      text.add " " & (if cached == 1: "Remove and remember puts it in the blacklist: it's never picked at random again."
-        else: "Remove and remember puts them in the blacklist: they're never picked at random again.")
+  # What the plugins say of their own files among them (deleted for good).
+  for p in a.plugins:
+    if p.owns == nil or p.deleteNote == nil: continue
+    let owned = files.countIt(p.owns(it))
+    if owned > 0: text.add "\n\n" & p.deleteNote(owned, files.len)
   text.add "\n\n" & (if one: "Its entries leave every playlist." else: "Their entries leave every playlist.")
   a.showConfirm("Delete Files", text,
     if one: "Delete this file?" else: "Delete these " & $files.len & " files?", go,
@@ -12721,9 +12442,10 @@ proc libraryMenu(a: App): MenuNode =
     if sel.len > 0:
       for pg in a.pluginsOn:
         if pg.playlistMenu == nil: continue
-        let had = m.children.len
-        pg.playlistMenu(m, sel)
-        if m.children.len > had:
+        let pm = newPluginMenu()
+        pg.playlistMenu(pm, sel)
+        m.addPluginMenu(pm)
+        if pm.children.len > 0:
           m.markContextual()
           m.sep()
     m.item("Play", "Enter", enabled = sel.len > 0 and not a.editLocked, action = proc () = a.libPlay(sel))
@@ -13275,7 +12997,10 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
   if plugged.len > 0: run.sep()
   for pg in plugged:
     for info in Plugins:
-      if info.id == pg.id: pg.runMenu(run.sub(info.name))
+      if info.id == pg.id:
+        let pm = newPluginMenu()
+        pg.runMenu(pm)
+        run.sub(info.name).addPluginMenu(pm)
   if a.commands.len == 0:
     run.sep()
     run.item("No command lines", enabled = false)
@@ -13403,9 +13128,11 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
   # The plugins' items about what's open.
   for pg in a.pluginsOn:
     if pg.videoMenu == nil: continue
-    let had = ctx.children.len
-    pg.videoMenu(ctx)
-    if ctx.children.len > had: ctx.sep()
+    let pm = newPluginMenu()
+    pg.videoMenu(pm)
+    if pm.children.len > 0:
+      ctx.addPluginMenu(pm)
+      ctx.sep()
   # All of the above is about what's open: set apart in purple.
   ctx.markContextual()
   ctx.children.add file
@@ -13697,9 +13424,10 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
       let picked = a.plSelection.mapIt(a.playlist[it])
       for pg in a.pluginsOn:
         if pg.playlistMenu == nil: continue
-        let had = pl.children.len
-        pg.playlistMenu(pl, picked)
-        if pl.children.len > had:
+        let pm = newPluginMenu()
+        pg.playlistMenu(pm, picked)
+        pl.addPluginMenu(pm)
+        if pm.children.len > 0:
           pl.markContextual()
           pl.sep()
     # Read only when picked: the menu is rebuilt every frame.
@@ -22869,22 +22597,7 @@ proc runScriptStep(a: App, st: ScriptStep) =
   of "playdump": stderr.writeLine "play paused=", a.player.paused, " stopped=", a.player.stopped,
     " fullscreen=", a.fullscreen, " t=", a.player.timePos.formatFloat(ffDecimal, 2)
   of "pldump": stderr.writeLine "playlist ", a.plIndex, " ", $a.playlist.mapIt(it.extractFilename)
-  of "plugdump":  # the plugins turned on, ModArchive Music's state and the Default playlist
-    let m = a.modArc
-    let s = a.scratchTab
-    stderr.writeLine "plugins on=", $a.pluginsOn.mapIt(it.id), " modarc playing=", m.playing,
-      " want=", m.want, " fetching=", modarchive.running(m.job), " pick=", modarchive.running(m.pick), " ready=", m.ready.id, ":", m.ready.file,
-      " failures=", m.failures, " measuring=", $m.measuring.mapIt(it.module.file & (if it.pick: "(pick)" else: "")),
-      " rg=", (if m.rg == nil: "-" elif m.rg.done: "done" else: "running"), " rgOn=", a.cfg.modArcReplayGain,
-      " default=", $a.tabEntries(s).mapIt(it.extractFilename),
-      " playingTab=", a.tabPlaying, " scratch=", s, " entry=", a.playingEntry.extractFilename,
-      " t=", a.player.timePos.formatFloat(ffDecimal, 1), "/", a.player.duration.formatFloat(ffDecimal, 1)
   of "plugtoggle": a.togglePlugin(arg)  # id: as its checkbox in View > Plugins... does
-  of "modarcready":  # id path: ModArchive Music's Play on (nothing fetched now), that song fetched ahead
-    a.modArc.playing = true
-    if st.args.len > 1:
-      a.modArc.ready = modarchive.Module(id: parseInt(st.args[0]), path: st.args[1],
-        file: st.args[1].extractFilename)
   of "vgmdump":  # the file playing as a game audio stream (vgmstream) or not
     let p = a.player
     stderr.writeLine "vgm path=", p.path.extractFilename, " source=", p.source, " duration=",
@@ -23486,7 +23199,8 @@ proc runScriptStep(a: App, st: ScriptStep) =
   of "dump":
     for prop in st.args:
       stderr.writeLine "dump ", prop, " = ", a.player.h.getStr(prop)
-  else: stderr.writeLine "script: unknown command ", st.cmd
+  else:
+    if not a.pluginsScriptStep(st.cmd, st.args): stderr.writeLine "script: unknown command ", st.cmd
 
 proc crashState(a: App): string =
   ## What crash.log tells about the moment of a crash (see crashlog). Release

@@ -322,12 +322,36 @@ Each phase ends with a buildable tree, the list of touched files, and the user's
 Claude, in three steps, each leaving the player buildable and checked:
 
 1. **`hostapi.nim` + ModArchive out of majestic.nim**
-   - [ ] `hostapi.nim`: the only thing plugins may call (section 3.3).
-   - [ ] Move all `modArc*` code and the `ModArc` state into `src/plugins/modarchive/`, calling
-     only `hostapi`.
-   - [ ] Move `modArcRadio`, `modArcReplayGain`, `modArcKeepDefault` into the plugin's own
-     settings, read once from the old config keys.
-   - [ ] Keep cache paths unchanged (`<cache>/modarchive`, `modarchive-ahead`).
+   - [x] Baseline suite (`tmp/plugbase/`, see "Baseline kit" below) recorded on the committed
+     build (9e78c1a).
+   - [x] `hostapi.nim`: the only thing plugins may call (section 3.3).
+   - [x] Move all `modArc*` code and the `ModArc` state into `src/plugins/modarchive/plugin.nim`,
+     calling only `hostapi`; `modarchive.nim` moves next to it.
+   - [x] Hooks added for what the player checked for ModArchive directly (features added after
+     12-07): `next(reason, path)` with `nrDeleted` (the song playing deleted with Play on plays a
+     random one), `owns` / `deleteOwned` / `deleteNote` (its songs deleted for good, the
+     confirmation's text), `locate` (the Library's cursor on a playing song), `scriptStep`
+     (`plugdump`, `modarcready`), `playbackChanged`. The file hooks are called with the plugin
+     on or off, as before.
+   - [x] Events and timers instead of `tick` (moved here from step 3): `pulse` (the old tick body)
+     runs from a one-shot timer while something's going on, 0.01 s during downloads, else 0.25 s,
+     and at once on `playbackChanged` or a menu item.
+   - [x] Move `modArcRadio`, `modArcReplayGain`, `modArcKeepDefault`, `modArcRemember` into the
+     plugin's own settings (`Config.pluginSettings["modarchive"]`), read once from the old config
+     keys (`legacySetting`).
+   - [x] Keep cache paths unchanged (`<cache>/modarchive`, `modarchive-ahead`), and the blacklist
+     (`<config>/modarchive-blacklist.txt`).
+
+   Differences from section 3.4, decided in step 1: curl downloads stay subprocesses polled by the
+   pulse while they run (moving them to a thread + `post` needs care with refs across threads, a
+   past crash cause); `post` waits until something needs it (Phase 2 SDK helpers or the
+   event-driven loop). The menus are already data (`PluginMenu`, turned into the player's by
+   `addPluginMenu`), without the change counter yet (Phase 2).
+
+   Found while recording the baseline (pre-existing, not fixed in step 1): a dropped link naming
+   the module the random fetch is also getting runs two jobs on one `.part` file; one curl
+   rewrites it while the other job's unzip thread has it memory-mapped: SIGBUS in
+   `openZipArchive`. Repro: `tmp/plugbase/scenarios.sh ma_collide`.
 2. **`decoders.nim` + Game Audio behind it**
    - [ ] Registry: `probe`, `subsongs`, `open/read/seek/close`, `info`, `extensions`.
    - [ ] Replace every direct `vgm` import (player, library, waveform, rgscan, loopclips,
@@ -343,7 +367,16 @@ Claude, in three steps, each leaving the player buildable and checked:
    - [ ] Plugin menu items on video / playlist menus marked contextual automatically.
    - [ ] Plugin commands in Options > Keys, global keys included.
    - [ ] Plugin-registered test-script steps; `plugdump`, `vgmdump` move into the plugins.
-   - [ ] Events, timers and `post` (section 3.4); ModArchive uses them instead of `tick`.
+   - [ ] `post`, when something needs it (events and timers came in step 1).
+
+Baseline kit (`tmp/plugbase/`): `start.sh` / `stop.sh` (nested KWin, private D-Bus),
+`scenarios.sh [filter]` (BIN=..., OUT=out/<name>), `compare.py out/base out/<name>`,
+`timings.py out/<name>...`. Isolated and silent; a fake `curl` serves saved modarchive.org pages and
+two modules (45100, 99001) offline; 2,000 game audio files and a 10-minute ADX for timings.
+Each test player gets one library of an empty folder unless its CFG names some (no libraries at
+all makes the player fall back to ~/Music and ~/Videos). Timings, median of 3 (2026-12-13):
+baseline 9e78c1a: Library scan 0.172 s, waveform 0.394 s from launch, ReplayGain 0.312 s; after
+step 1: 0.174 s, 0.392 s, 0.314 s. Step 1: all 16 scenarios match the baseline (`compare.py`).
 
 Checks (after each step as relevant):
 

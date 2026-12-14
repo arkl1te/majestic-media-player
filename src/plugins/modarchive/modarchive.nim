@@ -35,8 +35,8 @@
 import std/[os, osproc, strutils, strformat, sequtils, algorithm, sets, tables, times, uri]
 from std/unicode import Rune, `$`
 import zippy/ziparchives
-import m2c
-from tracker import moduleTags
+import ../../m2c
+from ../../tracker import moduleTags
 
 const
   Site* = "https://modarchive.org/"

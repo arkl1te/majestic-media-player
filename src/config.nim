@@ -1,6 +1,6 @@
 ## Persistent settings, stored at ~/.config/majestic-media-player/config.json.
 
-import std/[os, strutils, tables, sequtils, math, algorithm, times]
+import std/[os, strutils, tables, sequtils, math, algorithm, times, json]
 import jsony, crunchy/sha256
 import vgmexts
 export vgmexts
@@ -129,11 +129,7 @@ type
     playlistGroupPatterns*: seq[string] = @[DefaultGroupPattern]  # kept for the Grouping pattern's dropdown, each one an item of the playlist header's Groups menu
     showRunLog*: bool = false
     plugins*: Table[string, bool]  # View > Plugins...: on or off by plugin id; not there: its default
-    modArcReplayGain*: bool = false  # ModArchive Music: each song's ReplayGain analyzed and applied before it plays
-    modArcKeepDefault*: bool = true  # ModArchive Music: off, Play turned on or a modarchive.org link dropped empties the Default playlist first
-    modArcRemember*: bool = false  # ModArchive Music's Remove and remember: its songs deleted go in its blacklist, never picked at random again
-    modArcRadio*: bool = false     # ModArchive Music's Play as last turned on or off: on, a song of it
-                                   # playing again (Play after a restart) turns it back on
+    pluginSettings*: Table[string, JsonNode]  # each plugin's own settings (an object), by plugin id
     showSubEditor*: bool = false
     subEditorHeight*: float = 300  # pixels, changed by dragging its bottom edge
     subFindCase*: bool = false     # the subtitle editor's search matches case
@@ -476,12 +472,34 @@ proc dropOldKeys(keys: var Table[string, string]) =
     keys.del("seek-0")
     keys.del("go-to-beginning")
 
+proc pluginSetting*(c: Config, id, key: string): JsonNode =
+  ## A plugin's setting (hostapi's Host.setting); nil when not set.
+  let o = c.pluginSettings.getOrDefault(id)
+  if o != nil and o.kind == JObject: o{key} else: nil
+
+proc setPluginSetting*(c: var Config, id, key: string, value: JsonNode) =
+  var o = c.pluginSettings.getOrDefault(id)
+  if o == nil or o.kind != JObject:
+    o = newJObject()
+    c.pluginSettings[id] = o
+  o[key] = value
+
+var loadedJson: JsonNode  ## the config file as loadConfig read it, before this version saved it
+
+proc legacyConfigKey*(key: string): JsonNode =
+  ## A key of the config file as loaded, older versions' keys included (a
+  ## plugin's settings were keys of the config itself then); nil when it's
+  ## not there. Read from the file as it was then: saving drops such keys.
+  if loadedJson != nil and loadedJson.kind == JObject: loadedJson{key} else: nil
+
 proc loadConfig*(): Config =
   result = Config()
   let path = configPath()
   if fileExists(path):
     try:
-      result = readFile(path).fromJson(Config)
+      let text = readFile(path)
+      result = text.fromJson(Config)
+      loadedJson = try: parseJson(text) except CatchableError: nil
     except CatchableError as e:
       stderr.writeLine "config: ignoring unreadable ", path, ": ", e.msg
   if result.libraryColumns.len == 0: result.libraryColumns = @[pfName, pfDuration]
