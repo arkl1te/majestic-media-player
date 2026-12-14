@@ -33,8 +33,8 @@
 
 import std/[os, strutils, tables, json, algorithm, times, sequtils]
 import tagedit
-from config import MidiExtensions, TrackerExtensions, VgmExtensions
-from vgm import vgmFile
+from config import MidiExtensions, TrackerExtensions
+from decoders import entryFile, knownExt
 
 const
   SideDir* = "m2c"
@@ -186,8 +186,8 @@ proc keepsNoTags*(path: string, taglibOk: bool): bool =
   ## (vgmstream's formats, a song in one of them "<file>#<n>"), and whatever
   ## TagLib can't open (taglibOk: it read the file), all files without
   ## TagLib: their own fields, read-only, stay, the .m2c's over them.
-  let ext = path.vgmFile.splitFile.ext.toLowerAscii.strip(chars = {'.'})
-  ext == "aud" or ext in MidiExtensions or ext in TrackerExtensions or ext in VgmExtensions or
+  let ext = path.entryFile.splitFile.ext.toLowerAscii.strip(chars = {'.'})
+  ext == "aud" or ext in MidiExtensions or ext in TrackerExtensions or ext.knownExt or
     not taglibOk
 
 proc usesSide*(path: string, taglibOk: bool): bool =

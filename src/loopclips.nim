@@ -33,7 +33,7 @@
 
 import std/[osproc, streams, locks, strutils, math, algorithm, sequtils]
 import waveform, midistream
-from vgm import nil
+from decodestream import nil
 
 const
   CrossReach* = 0.5  ## seconds a zero crossing is looked for in, either way
@@ -98,7 +98,7 @@ proc decode(job: Job, slot: int): Clip =
   if job.src.game or job.src.font.len > 0:
     var rd: pointer
     {.cast(gcsafe).}:
-      rd = if job.src.game: vgm.renderOpen(job.src.file) else: renderOpen(job.src.file, job.src.font)
+      rd = if job.src.game: decodestream.renderOpen(job.src.file) else: renderOpen(job.src.file, job.src.font)
     if rd == nil:
       result.error = "can't render it"
       return
@@ -148,7 +148,7 @@ proc decode(job: Job, slot: int): Clip =
     if result.data.len == 0: result.error = "no sound decoded"
   if r.render != nil:
     {.cast(gcsafe).}:
-      if r.game: vgm.renderClose(r.render) else: renderClose(r.render)
+      if r.game: decodestream.renderClose(r.render) else: renderClose(r.render)
   if p != nil:
     withLock sh.lock:
       if sh.ffmpeg == p: sh.ffmpeg = nil

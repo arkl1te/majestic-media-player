@@ -19,7 +19,7 @@
 
 import std/[osproc, streams, math, locks, strutils, sequtils, algorithm]
 import midistream
-from vgm import nil  # its render procs, apart from midistream's
+from decodestream import nil  # its render procs, apart from midistream's
 
 const
   Buckets* = 32768
@@ -68,7 +68,7 @@ type
   Reader* = object
     o*: Stream             ## ffmpeg's stdout, when not a render
     render*: pointer       ## midistream's, for a MIDI file
-    game*: bool            ## render is vgm's
+    game*: bool            ## render is decodestream's (a decoder's: game audio)
 
 var
   sh: Shared
@@ -77,7 +77,7 @@ var
 
 proc read*(r: Reader, dst: pointer, n: int): int =
   {.cast(gcsafe).}:
-    result = if r.game: vgm.renderRead(r.render, dst, n)
+    result = if r.game: decodestream.renderRead(r.render, dst, n)
              elif r.render != nil: renderRead(r.render, dst, n)
              else: r.o.readData(dst, n)
 
@@ -176,11 +176,11 @@ proc work(job: WaveSource, bucket: float, gen: int) =
   var err = ""
   if job.game:
     var rd: pointer
-    {.cast(gcsafe).}: rd = vgm.renderOpen(job.file)
+    {.cast(gcsafe).}: rd = decodestream.renderOpen(job.file)
     if rd == nil: err = "vgmstream can't play it"
     else:
       err = scan(Reader(render: rd, game: true), bucket, job.at, gen)
-      {.cast(gcsafe).}: vgm.renderClose(rd)
+      {.cast(gcsafe).}: decodestream.renderClose(rd)
   elif job.font.len > 0:
     var rd: pointer
     {.cast(gcsafe).}: rd = renderOpen(job.file, job.font)

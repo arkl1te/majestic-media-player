@@ -182,6 +182,9 @@ proc running*(j: FetchJob): bool = j != nil and not j.done
 var unzipRequests: Channel[(string, string)]   ## zip, file to write
 var unzipResults: Channel[(string, string)]    ## file written, error ("" for none)
 var unzipWorker: Thread[void]
+var unzipDone: Table[string, string]
+  ## Unzips finished, by file written: error ("" for none), till its job
+  ## polls (two jobs can unzip at once: neither takes the other's).
 
 proc unzipLoop() {.thread.} =
   while true:
@@ -340,13 +343,19 @@ proc keepInfo(path: string, id: int, info: ModuleInfo) =
   discard writeSide(path, tags, side.cleared)
   known[path] = id
 
+var reserved: HashSet[string]
+  ## Files jobs are downloading to: freeName passes over them. Two jobs
+  ## naming theirs in the same pass (a link's module and a random one with
+  ## the same file name) would download into one .part, one curl rewriting
+  ## it while the other job's unzip has it mapped: a crash (SIGBUS).
+
 proc freeName(dir, file: string): string =
   ## Where `file` goes in dir: "name (2).ext"... should its name be taken.
   let (_, stem, ext) = file.splitFile
   result = dir / file
   var n = 2
-  while fileExists(result) or fileExists(result & ".part") or fileExists(result & ".unzip") or
-        fileExists(result.sidePath):
+  while result in reserved or fileExists(result) or fileExists(result & ".part") or
+        fileExists(result & ".unzip") or fileExists(result.sidePath):
     result = dir / (stem & " (" & $n & ")" & ext)
     inc n
 
@@ -546,6 +555,7 @@ proc finish(j: FetchJob, error = "") =
   j.error = error
   j.done = true
   if error.len > 0: discard tryRemoveFile(j.partFile)
+  reserved.excl j.module.path
 
 proc placed(j: FetchJob) =
   ## The module downloaded: its id and its page's word on it go in its .m2c.
@@ -560,16 +570,17 @@ proc poll*(j: FetchJob): bool =
     j.reported = true
     return true
   if j.stage == stUnzip:
-    # A cancelled job's unzip may finish first: its result is passed over.
-    var r: (string, string)
+    # Each unzip's result kept till its own job polls (a cancelled job's
+    # stays unread).
     while true:
       let (ok, got) = unzipResults.tryRecv()
-      if not ok: return false
-      if got[0] == j.module.path:
-        r = got
-        break
+      if not ok: break
+      unzipDone[got[0]] = got[1]
+    if j.module.path notin unzipDone: return false
+    let err = unzipDone[j.module.path]
+    unzipDone.del j.module.path
     discard tryRemoveFile(j.partFile)
-    if r[1].len > 0: j.finish(r[1])
+    if err.len > 0: j.finish(err)
     elif getFileSize(j.module.path) == 0:
       discard tryRemoveFile(j.module.path)
       j.finish("the module came empty")
@@ -618,6 +629,11 @@ proc poll*(j: FetchJob): bool =
       j.info = parseModulePage(html, j.module.id)
       if j.info.title.len > 0: j.module.title = j.info.title
       j.module.path = freeName(aheadRoot(), j.module.file)
+      # Its name taken at once: by this player's other jobs (reserved), and
+      # by another player's sharing the cache (the .part there before curl
+      # writes it).
+      reserved.incl j.module.path
+      try: writeFile(j.partFile, "") except IOError: discard
       j.stage = stZip
       j.curl(PlayerZip & $j.module.id, j.partFile)
   of stZip, stRaw:
@@ -656,7 +672,9 @@ proc cancel*(j: FetchJob) =
     except OSError: discard
   j.p = nil
   if j.stage in {stPage, stInfo}: discard tryRemoveFile(j.page)
-  elif j.stage != stUnzip: discard tryRemoveFile(j.partFile)
+  elif j.stage != stUnzip:
+    discard tryRemoveFile(j.partFile)
+    reserved.excl j.module.path  # an unzip under way keeps its name till restart
   j.done = true
   j.error = "cancelled"
 

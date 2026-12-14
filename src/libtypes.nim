@@ -4,6 +4,7 @@
 import std/[strutils, sequtils, strformat, tables]
 import silky, vmath, bumpy, pixie
 import ui, theme, config
+from decoders import nil
 
 type
   TypesAction* = enum
@@ -32,7 +33,7 @@ proc kindOf(ext: string): string =
   elif ext in AudioExtensions: "Audio"
   elif ext in TrackerExtensions: "Module"
   elif ext in MidiExtensions: "MIDI"
-  elif ext in VgmExtensions: "Game audio"
+  elif decoders.knownExt(ext): decoders.kindOf(ext)  # a decoder's (Game audio)
   elif ext in ImageExtensions: "Picture"
   elif ext == "cue": "Cue sheet"
   else: "Other"
@@ -51,7 +52,7 @@ proc open*(d: TypesDialog, library: int, name: string, exts: seq[string],
   d.scroll = 0
   d.cursor = 0
   var all: seq[string]
-  for e in @VideoExtensions & @AudioExtensions & @TrackerExtensions & @MidiExtensions & gameAudioExtensions() &
+  for e in @VideoExtensions & @AudioExtensions & @TrackerExtensions & @MidiExtensions & decodedExtensions() &
            @ImageExtensions & @["cue"]:
     if e notin all: all.add e
   for e in exts:

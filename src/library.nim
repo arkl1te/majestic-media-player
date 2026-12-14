@@ -17,7 +17,8 @@
 
 import std/[os, strutils, tables, sets, locks, times, algorithm, json, unicode, math, hashes, sequtils]
 import jsony
-import config, mpv, wsaud, m2c, vgm
+import config, mpv, wsaud, m2c
+from decoders import nil
 
 const
   IndexVersion = 2
@@ -214,7 +215,7 @@ proc libraryExts*(l: Library): seq[string] =
   ## The file types a library lists (game audio while its plugin is on; a
   ## library of chosen types keeps them all).
   case l.kind
-  of lkAudio: @AudioExtensions & @TrackerExtensions & @MidiExtensions & gameAudioExtensions()
+  of lkAudio: @AudioExtensions & @TrackerExtensions & @MidiExtensions & decodedExtensions()
   of lkVideo: @VideoExtensions
   of lkAll: mediaExtensions()
   of lkCustom: l.exts
@@ -453,12 +454,12 @@ proc probeFile(i: int, h: MpvHandle, path: string): (LibFile, bool) =
   ## Reads path's duration, picture size, bit rate and tags; true when mpv
   ## didn't answer in time (it may be stuck in the file's open for good).
   var f = LibFile(path: path, probed: true)
-  if path.isVgmPath:
-    # Game audio: what vgmstream says of it (FFmpeg can't play most of it),
-    # its tags its .m2c's.
-    let v = vgm.probe(path)
+  if decoders.decodes(path):
+    # A decoder's (game audio): what it says of it (FFmpeg can't play most
+    # of it), its tags its .m2c's.
+    let v = decoders.probe(path)
     if v.ok:
-      (f.duration, f.bitrate) = (v.duration, v.bitrate.float)
+      (f.duration, f.bitrate) = (decoders.duration(v), v.bitrate.float)
       f.readTags(newJObject().overlay(readSide(path)))
       return (f, false)
   discard h.command("loadfile", path, "replace")

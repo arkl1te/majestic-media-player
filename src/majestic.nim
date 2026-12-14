@@ -12,12 +12,15 @@ import appimage, mpv, videogl, xwin, config, dialogs, theme, ui, menutree, playe
   globalkeys
 from coverart import pictures
 from assoc import loadAssocItems, updateRegistration
-import wsaud, m2c, vgm
+import wsaud, m2c
+from decoders import entryFile, decodes, isSongEntry, songTitle, withSongs, songExists
+from decodestream import isDecodedStream
 from loopclips import nil  # its request/poll/cancel would clash with waveform's
 import plugins
 import hostapi
 from std/json import JsonNode
 from plugins/modarchive/plugin import newModArchivePlugin
+from plugins/gameaudio/plugin import newGameAudioPlugin, setLoops, GameLoops
 from trash import nil  # its poll/running would clash with others'
 from folderpics import formatTitle, fileFields
 from std/uri import encodeUrl, decodeUrl, parseUri, decodeQuery, UriParseError
@@ -1396,13 +1399,13 @@ proc fileTitle(path: string): string =
   ## The file's name, a cue track's title, or a game audio file's song's.
   let t = path.cueTitle
   if t.len > 0: return t
-  let s = path.subsongTitle
+  let s = path.songTitle
   if s.len > 0: s else: path.extractFilename
 
 proc entryExists(path: string): bool =
   ## A playlist entry that still plays: a link, a file there, a cue track
   ## whose sheet and audio file are there, a song in a game audio file.
-  path.contains("://") or fileExists(path) or path.cueEntryExists or vgm.entryExists(path)
+  path.contains("://") or fileExists(path) or path.cueEntryExists or songExists(path)
 
 proc seekBarH(a: App): float32 =
   ## The seek bar's height: taller with its waveform, as dragged by its top
@@ -2971,7 +2974,7 @@ proc playIndex(a: App, i: int, start = -1.0) =
   let at = if a.resumedAt > 0 or not path.isWebLink: a.resumedAt else: path.linkStart
   let part = s.chainAt(at)
   let aud = if path.isAudFile: wsaud.prepare(path) else: ""
-  let game = if path.vgmFile.isVgmPath: vgm.prepare(path) else: ""
+  let game = if path.entryFile.decodes: decodestream.prepare(path) else: ""
   # A remembered time of a file whose length is only found as it opens: it
   # goes should the file prove too short for one (Player.resumed).
   (a.player.resumed, a.player.resumeMin) = (start < 0 and a.resumedAt > 0, a.resumeMin)
@@ -3035,8 +3038,8 @@ proc expandPaths(paths: seq[string]): seq[string] =
   for p in paths:
     if dirExists(p): files.add mediaFilesIn(p, isMediaFile)
     elif p.contains("://"): files.add p.withoutTracking
-    elif fileExists(p) or p.cueEntryExists or vgm.entryExists(p): files.add p
-  withSubsongs(withCueTracks(files))
+    elif fileExists(p) or p.cueEntryExists or songExists(p): files.add p
+  withSongs(withCueTracks(files))
 
 proc pluginsTakeLinks(a: App, links: seq[string]): seq[string]
 
@@ -3181,7 +3184,7 @@ proc copyToClipboard(a: App) =
   ## The opened file goes on the clipboard as a file (text/uri-list), so a
   ## file manager pastes the file itself (a cue track's album file); streams
   ## go as their URL.
-  let path = a.player.path.vgmFile.cueFile
+  let path = a.player.path.entryFile.cueFile
   if not a.player.loaded or path.len == 0: return
   when defined(windows):
     if not path.contains("://"):
@@ -3689,7 +3692,7 @@ proc goToEnd(a: App) =
   a.seekTo(p.duration)
 
 proc folderNeighbor(a: App, dir: int): string =
-  let path = a.player.path.vgmFile  # a game audio file's song: the file's neighbors
+  let path = a.player.path.entryFile  # a game audio file's song: the file's neighbors
   if path.len == 0 or not fileExists(path): return
   let files = mediaFilesIn(path.parentDir, isMediaFile)
   let i = files.find(path.absolutePath)
@@ -3776,7 +3779,7 @@ proc mediaUrl(path: string): string =
 proc mediaState(a: App): MediaState =
   let p = a.player
   result = MediaState(rate: p.speed, volume: p.volume / 100, position: p.timePos,
-    duration: p.duration, url: p.path.vgmFile.cueFile.mediaUrl,
+    duration: p.duration, url: p.path.entryFile.cueFile.mediaUrl,
     # As the Controls bar's buttons.
     canPlay: p.loaded or a.cfg.recentFiles.len > 0, canPause: p.loaded,
     canSeek: p.loaded and p.duration > 0)
@@ -4297,7 +4300,7 @@ proc waveSource(a: App): WaveSource =
     if i >= 0:
       let (start, length) = sheet.span(i)
       (result.file, result.start, result.length) = (sheet.audio, start, max(0.0, length))
-  elif p.source.startsWith("mmpvgm://"): (result.file, result.game) = (p.path, true)
+  elif p.source.isDecodedStream: (result.file, result.game) = (p.path, true)
   else: result.file = p.path
 
 proc waveLink(a: App) =
@@ -4647,17 +4650,6 @@ proc newHost(a: App, id: string): Host =
     isOn: proc (): bool = a.cfg.pluginOn(id),
     pluginsOn: proc (): seq[string] = a.pluginsOn.mapIt(it.id))
 
-proc gameAudioPlugin(a: App): Plugin =
-  ## Game Audio (gameaudio): game sound formats through vgmstream (vgm.nim).
-  ## Everything it does hangs off vgm.isVgmPath and config.mediaExtensions,
-  ## which follow gameAudioOn: turned on or off, the Library walks its
-  ## folders again for the types gained or lost (configure). The file
-  ## playing plays on as it opened; the next one opens as the plugin says.
-  proc follow() =
-    setGameAudioOn(a.cfg.pluginOn("gameaudio"))
-    a.library.configure(a.cfg.libraries)
-  Plugin(id: "gameaudio", turnedOn: follow, turnedOff: follow)
-
 # --- plugins ----------------------------------------------------------------------
 
 proc loadPlugins(a: App) =
@@ -4665,8 +4657,14 @@ proc loadPlugins(a: App) =
   for info in Plugins:
     case info.id
     of "modarchive": a.plugins.add newModArchivePlugin(a.newHost(info.id))
-    of "gameaudio": a.plugins.add a.gameAudioPlugin()
+    of "gameaudio": a.plugins.add newGameAudioPlugin(a.newHost(info.id))
     else: discard
+  # Their decoders (Game Audio's), on or off with them; their types follow.
+  for p in a.plugins:
+    if p.decoder.probe != nil:
+      decoders.register(p.id, p.decoder)
+      decoders.setOn(p.id, a.cfg.pluginOn(p.id))
+  a.cfg.followPlugins()  # the plugins' types in Options > Formats
 
 proc togglePlugin(a: App, id: string) =
   ## View > Plugins...: turns it on or off; off, it stops what it was doing.
@@ -4674,6 +4672,12 @@ proc togglePlugin(a: App, id: string) =
   a.cfg.setPluginOn(id, on)
   a.cfg.save()
   a.cfg.followPlugins()
+  # A decoder's: its files play through it or not; the Library walks its
+  # folders again for the types gained or lost (configure).
+  for p in a.plugins:
+    if p.id == id and p.decoder.probe != nil:
+      decoders.setOn(id, on)
+      a.library.configure(a.cfg.libraries)
   if not on:
     a.dropPluginTimers(id)
   for p in a.plugins:
@@ -4831,7 +4835,7 @@ proc gaplessFile(path: string): bool =
   ## audio file on disk (not MIDI or a module, played through streams of
   ## their own, or a link).
   if path.isCueEntry: return path.cueSource.len > 0
-  if path.vgmFile.isVgmPath: return vgm.entryExists(path) or fileExists(path)
+  if path.entryFile.decodes: return songExists(path) or fileExists(path)
   not path.contains("://") and fileExists(path) and
     path.splitFile.ext.toLowerAscii.strip(chars = {'.'}) in AudioExtensions
 
@@ -4875,7 +4879,7 @@ proc queueGapless(a: App) =
   a.gapCheckAt = now() + 0.25
   let t = a.gaplessTarget
   let aud = if t.path.isAudFile: wsaud.prepare(t.path) else: ""
-  let game = if t.path.vgmFile.isVgmPath: vgm.prepare(t.path) else: ""
+  let game = if t.path.entryFile.decodes: decodestream.prepare(t.path) else: ""
   p.resumeMin = a.resumeMin  # its start remembered: see Player.resumed
   if t.path.isCueEntry:
     p.queueNext(t.path, t.start, "force-media-title=" & quoted(t.path.fileTitle), t.path.cueSource,
@@ -6208,7 +6212,7 @@ proc pingPong(a: App) =
   if a.backwardReady and not a.synced and p.loaded and p.demux == dmAhead and
      not a.reopening and not p.path.contains("://") and p.noVideoTrack and
      (p.source.len == 0 or p.path.isCueEntry or p.path.isAudFile or
-      p.source.startsWith("mmpvgm://")):
+      p.source.isDecodedStream):
     a.reopenHere(dmThreadless)
   if not on: return
   let pos = p.timePos
@@ -8173,8 +8177,8 @@ proc setFollowOf(a: App, pid: int, offset: float, loop: bool) =
 proc startDir(a: App): string =
   let custom = a.cfg.openDir.expandPath  # Options > Player > Paths
   if custom.len > 0 and dirExists(custom): custom
-  elif a.player.path.len > 0 and fileExists(a.player.path.vgmFile.cueFile):
-    a.player.path.vgmFile.cueFile.parentDir
+  elif a.player.path.len > 0 and fileExists(a.player.path.entryFile.cueFile):
+    a.player.path.entryFile.cueFile.parentDir
   elif a.cfg.lastDir.len > 0 and dirExists(a.cfg.lastDir): a.cfg.lastDir
   else: getHomeDir()
 
@@ -8190,7 +8194,7 @@ proc mediaFilters(): seq[(string, seq[string])] =
   ## The Open File dialogs' filters past Media files (Game audio while its
   ## plugin is on).
   result = @[("Tracker modules", @TrackerExtensions), ("MIDI files", @MidiExtensions)]
-  if gameAudioOn(): result.add ("Game audio", @VgmExtensions)
+  result.add decoders.filters()  # Game audio, while its plugin is on
   result.add ("Cue sheets", @["cue"])
 
 proc openFileDialog(a: App) =
@@ -8478,7 +8482,7 @@ proc playlistEntries(a: App): seq[PlaylistEntry] =
     let d = if f in a.mediaInfo and a.mediaInfo[f].duration > 0: a.mediaInfo[f].duration
             else: -1.0
     let title = if f.contains("://"): a.linkTitles.getOrDefault(f, f)
-                elif f.isCueEntry or f.isSubsongEntry: f.fileTitle
+                elif f.isCueEntry or f.isSongEntry: f.fileTitle
                 else: f.splitFile.name
     result.add PlaylistEntry(path: (if f.contains("://"): f else: f.absolutePath),
                              title: title, duration: d)
@@ -8684,8 +8688,9 @@ proc applyOsd(a: App) =
 proc syncSettings(a: App) =
   ## Pushes the player-facing options to mpv (and the title) when they change.
   let c = a.cfg
-  vgm.setLoops(GameLoops(count: c.gameLoopCount, fade: c.gameFadeSeconds, delay: c.gameFadeDelay,
-                         ignore: c.gameIgnoreLoops))
+  # Game Audio's, the player's own settings till Options > Game Audio is the plugin's.
+  setLoops(GameLoops(count: c.gameLoopCount, fade: c.gameFadeSeconds, delay: c.gameFadeDelay,
+                     ignore: c.gameIgnoreLoops))
   let key = &"{c.showOsd}|{c.osdTimestamp}|{c.showMillis}|{c.showRemaining}|{c.showFrames}|{c.subLangs}|{c.audioLangs}|{c.subDelay}|{a.subs.delay}|" &
     &"{c.subPaths}|{c.titleFullPath}|{c.titleUseMediaTitle}|{c.subFont}|{c.subBold}|{c.subItalic}|" &
     &"{c.subSize}|{c.subSpacing}|{c.subLineSpacing}|{c.subColor}|{c.subOpacity}|{c.subOutlineSize}|{c.subOutlineColor}|" &
@@ -12223,12 +12228,12 @@ proc trashBin(): string =
 
 proc trashable(path: string): bool =
   ## A file of its own on disk: not a link, a sheet's track or a bank's song.
-  path.len > 0 and not path.contains("://") and not path.isCueEntry and not path.isSubsongEntry
+  path.len > 0 and not path.contains("://") and not path.isCueEntry and not path.isSongEntry
 
 proc trashHeld(a: App): string =
   ## The file on disk the player has open, "" for none.
   let p = a.player.path
-  if p.contains("://"): "" else: p.vgmFile
+  if p.contains("://"): "" else: p.entryFile
 
 proc leaveFiles(a: App, files: HashSet[string]) =
   ## The player off the files: the next file plays, as Next goes, until one
@@ -12261,10 +12266,10 @@ proc dropGone(a: App, gone: seq[string]) =
   for i in 0 ..< a.tabs.len:
     var idx: seq[int]
     for j, e in a.tabEntries(i):
-      if e.vgmFile in files: idx.add j
+      if e.entryFile in files: idx.add j
     if idx.len > 0:
       a.inTab(i): a.removeEntries(idx, "Move to " & trashBin() & ":")
-  a.queue.keepItIf(it.path.vgmFile notin files)
+  a.queue.keepItIf(it.path.entryFile notin files)
   for f in gone:
     a.mediaInfo.del f
     a.libSel.excl f
@@ -12652,7 +12657,7 @@ proc recentName(a: App, path: string): string =
   if path.isCueEntry:
     let album = path.cueTrack.sheet.title
     return if album.len > 0: path.fileTitle & " (" & album & ")" else: path.fileTitle
-  if path.isSubsongEntry: return path.fileTitle & " (" & path.vgmFile.extractFilename & ")"
+  if path.isSongEntry: return path.fileTitle & " (" & path.entryFile.extractFilename & ")"
   if not path.isWebLink: return path.extractFilename
   var title = a.linkTitles.getOrDefault(path, a.cfg.recentTitles.getOrDefault(path))
   if title.len == 0: title = a.saved.lookup(path).title
@@ -23232,8 +23237,6 @@ proc main() =
   crashlog.snapshot = proc (): string = a.crashState
   a.cfg = loadConfig()
   # Game Audio as left (a plugin), before any path is looked at.
-  setGameAudioOn(a.cfg.pluginOn("gameaudio"))
-  a.cfg.followPlugins()  # the plugins' types in Options > Formats
   a.loadPlugins()
   # Enable reverse playback starts off, whatever the last session left,
   # unless its Always is on.

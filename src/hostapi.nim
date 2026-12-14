@@ -55,10 +55,57 @@ type
     started*: bool        ## under way (the user's own analysis goes first)
     done*: bool           ## over: done, failed or cancelled
 
+  DecodedInfo* = object
+    ## What a decoder says of a song (Decoder.probe).
+    ok*: bool                 ## it plays it
+    rate*, channels*: int
+    song*, songs*: int        ## the one opened (from 1) and how many; 0: no songs of its own
+    samples*: int64           ## the song's own length, in frames
+    played*: int64            ## the frames it plays, loops and fade included
+    loops*: bool              ## it has loop points
+    loopStart*, loopEnd*: int64
+    bitrate*: int             ## bits a second, 0 unknown
+    codec*, layout*, format*, name*: string  ## the decoder's names; name: the song's own
+
+  DecodedFormat* = object
+    ## A song opened (Decoder.open), as it plays.
+    rate*, channels*: int
+    layout*: uint32           ## channel mask (WAVE_FORMAT_EXTENSIBLE), 0 unknown
+    frames*: int64            ## frames it plays, loops and fade included
+
+  Decoder* = object
+    ## Formats a plugin plays (Plugin.decoder): the player opens its files,
+    ## and songs within one ("<file>#<n>"), through it as a float WAV stream
+    ## (decodestream), for mpv, the waveform, ReplayGain and loop clips.
+    ##
+    ## The procs are called from any thread, several at once (mpv's, the
+    ## Library's probers, the waveform's...): open, render, seek and close
+    ## use no memory of Nim's own (mpv's threads aren't Nim's), and probe
+    ## only on the thread calling it.
+    name*: string             ## as Properties says it ("Decoded by")
+    kind*: string             ## its files' kind: the Library's Type, Open File's filter
+    exts*: seq[string]        ## what it plays, lower case, no dot
+    scanExts*: seq[string]    ## those gathered with a folder's files (not names other files use)
+    usualExts*: seq[string]   ## those Options > Formats offers without Show all types (Windows)
+    available*: bool          ## built in (false: the files go to FFmpeg)
+    probe*: proc (file: string, song: int): DecodedInfo {.nimcall, gcsafe.}  ## song from 1;
+                              ## 0 the first
+    open*: proc (file: cstring, song: cint, fmt: var DecodedFormat): pointer {.nimcall, gcsafe.}
+                              ## nil when it can't play it
+    render*: proc (h: pointer, buf: var pointer): int {.nimcall, gcsafe.}  ## the next float
+                              ## frames, in its own buffer till the next call: their bytes;
+                              ## 0 none this time; < 0 its end
+    seek*: proc (h: pointer, frame: int64, ended: bool) {.nimcall, gcsafe.}  ## ended: its
+                              ## end was reached (render < 0, or nothing for long)
+    close*: proc (h: pointer) {.nimcall, gcsafe.}
+    stamp*: proc (): int {.nimcall, gcsafe.}  ## its settings' version (how songs play):
+                              ## what's known of a song is kept while it's the same
+
   Plugin* = object
     ## What a plugin gives the player, each proc nil for nothing; called only
     ## while it's turned on in View > Plugins...
     id*: string
+    decoder*: Decoder                       ## formats it plays (probe nil: none)
     runMenu*: proc (m: PluginMenu)          ## fills its submenu of Run
     videoMenu*: proc (m: PluginMenu)        ## its items on top of the video's menu
     playlistMenu*: proc (m: PluginMenu, paths: seq[string])  ## and of the playlist's and

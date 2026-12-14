@@ -4,7 +4,7 @@
 
 import std/[os, osproc, json, strutils, strformat, math, tables]
 import mpv, wsaud, m2c
-from vgm import VgmInfo, vgmFile, isVgmPath, probeEntry, duration
+from decoders import DecodedInfo, entryFile, decodes, duration, nameOf, decoderOf
 
 type
   InfoSection* = object
@@ -730,14 +730,14 @@ proc fileTags*(path: string): seq[(string, string)] =
     for k, v in tags:
       if k.toLowerAscii notin hiddenTags: result.add (k.toUpperAscii, v.getStr)
 
-proc vgmSections(entry: string, v: VgmInfo): seq[InfoSection] =
-  ## What vgmstream says of a game audio file (or a song in one), which
-  ## ffprobe can't read or reads wrong.
-  let file = entry.vgmFile
+proc decodedSections(entry: string, v: DecodedInfo): seq[InfoSection] =
+  ## What its decoder says of a file (or a song in one), which ffprobe can't
+  ## read or reads wrong (game audio: vgmstream's).
+  let file = entry.entryFile
   var g = InfoSection(title: "General")
   g.add "Complete name", file
-  g.add "Format", v.meta
-  if v.subsongs > 0: g.add "Song", &"{max(1, v.subsong)} of {v.subsongs}"
+  g.add "Format", v.format
+  if v.songs > 0: g.add "Song", &"{max(1, v.song)} of {v.songs}"
   if v.name.len > 0: g.add "Song name", v.name
   var size = -1'i64
   try: size = getFileSize(file)
@@ -758,15 +758,15 @@ proc vgmSections(entry: string, v: VgmInfo): seq[InfoSection] =
   if v.loops and v.rate > 0:
     a.add "Loop", fmtClock(v.loopStart.float / v.rate.float) & " to " &
       fmtClock(v.loopEnd.float / v.rate.float)
-  a.add "Decoded by", "vgmstream"
+  a.add "Decoded by", nameOf(file.decoderOf)
   @[g, a]
 
 proc gatherMediaInfo*(h: MpvHandle, path: string): seq[InfoSection] =
   ## General, Video, Audio, Text, Other, Image and Menu sections for the open
   ## file, followed by the tracks mpv loaded from other files.
-  if path.vgmFile.isVgmPath:
-    let v = probeEntry(path)
-    if v.ok: return vgmSections(path, v)
+  if path.entryFile.decodes:
+    let v = decoders.probe(path)
+    if v.ok: return decodedSections(path, v)
   let probed = if fileExists(path): probe(path) else: nil
   if probed == nil or probed{"format"} == nil:
     result = mpvSections(h, path)

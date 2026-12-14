@@ -20,7 +20,7 @@ type
 
   PluginTypes* = object
     ## The file types a plugin adds to Options > Formats while it's turned on
-    ## (plugins.nim's PluginInfo.types).
+    ## (decoders.types, handed over by plugins.followPlugins).
     all*: seq[string]         ## every one it opens: listed with Show all types
     usual*: seq[string]       ## the common ones of those, listed without it too on
                               ## Windows (on Linux the MIME database knows almost none

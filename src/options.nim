@@ -6,7 +6,7 @@ import std/[os, strutils, sequtils, strformat, math, tables, times, algorithm]
 import silky, vmath, bumpy, chroma, pixie
 import ui, theme, config, assoc, keymap, websave, mediainfo, screenpick, fontlist, gpumem, library
 import globalkeys, plugins
-from vgm import nil
+from decoders import nil
 
 type
   OptionsPage* = enum
@@ -201,7 +201,7 @@ proc selectPage*(d: OptionsDialog, ui: Ui, p: OptionsPage) =
 
 proc shown(p: OptionsPage): bool =
   ## Whether the page is there: Game Audio only while its plugin is on.
-  p != opGameAudio or gameAudioOn()
+  p != opGameAudio or decoders.isOn("gameaudio")
 
 proc visibleRows(d: OptionsDialog): seq[(OptionsPage, int)] =
   for (p, level) in Tree:
@@ -727,7 +727,7 @@ proc formatsPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: f
   discard ui.checkbox("o-assocbuiltin", builtPos, "Built-in only", c.assocBuiltInOnly)
   var adders: seq[string]  # the plugins that add types, on or off
   for pg in Plugins:
-    if pg.types.all.len > 0: adders.add pg.name & "'s"
+    if decoders.types(pg.id).all.len > 0: adders.add pg.name & "'s"
   ui.tip(rect(builtPos.x, builtPos.y, builtW, 22),
     "Only the types the player opens by itself, none a plugin adds" &
     (if adders.len > 0: " (" & adders.join(", ") & ")." else: "."))
@@ -736,7 +736,7 @@ proc formatsPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: f
   var kinds = @["MIDI", "every tracker module"]  # and the plugins' turned on
   if not c.assocBuiltInOnly:
     for pg in Plugins:
-      if pg.types.all.len > 0 and c.pluginOn(pg.id): kinds.add pg.name & "'s"
+      if decoders.types(pg.id).all.len > 0 and c.pluginOn(pg.id): kinds.add pg.name & "'s"
   ui.tip(rect(allPos.x, allPos.y, allW, 22),
     "Every type the player opens: " & kinds[0 .. ^2].join(", ") & " and " & kinds[^1] & " too." &
     (when defined(windows): "" else:
@@ -1615,7 +1615,7 @@ proc gameAudioPage(ui: Ui, c: var Config, p: var Pane) =
   ui.group(p, "Game audio")
   ui.hint(p, "ADX, HCA, BRSTM, BFSTM, FSB, Wwise, ATRAC3/9, XMA and hundreds more formats play")
   ui.hint(p, "through vgmstream. A file holding several songs gets a playlist entry for each.")
-  if not vgm.available():
+  if not decoders.available("gameaudio"):
     ui.hint(p, "This build has no vgmstream: they play only where FFmpeg reads them.")
   ui.group(p, "Songs that loop")
   ui.radioRow(p, "o-gameloop", "Play the loop over, then fade out", c.gameIgnoreLoops, false)

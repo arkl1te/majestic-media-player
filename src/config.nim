@@ -2,8 +2,7 @@
 
 import std/[os, strutils, tables, sequtils, math, algorithm, times, json]
 import jsony, crunchy/sha256
-import vgmexts
-export vgmexts
+import decoders
 
 const DefaultGroupPattern* = "%artist% - [%year% - ]%album%"
   ## the playlist's groups: the year only when the file has one
@@ -1137,26 +1136,18 @@ const MidiExtensions* = [
   ## standard MIDI files, RIFF-wrapped ones, karaoke files, HMI and XMI songs.
   "mid", "midi", "rmi", "kar", "hmi", "xmi"]
 
-const GameAudioExtensions* = block:
-  ## Game audio (vgmstream) a folder's files are gathered with: VgmExtensions
-  ## but the names other files use too (VgmNoScanExtensions).
-  var s: seq[string]
-  for e in VgmExtensions:
-    if e notin VgmNoScanExtensions: s.add e
-  s
-
 const OtherMediaExtensions = @VideoExtensions & @AudioExtensions & @TrackerExtensions &
   @MidiExtensions
-const MediaExtensions = OtherMediaExtensions & GameAudioExtensions
 
-proc gameAudioExtensions*(): seq[string] =
-  ## GameAudioExtensions while the Game Audio plugin is on, else none.
-  if gameAudioOn(): @GameAudioExtensions else: @[]
+proc decodedExtensions*(): seq[string] =
+  ## The decoders' a folder's files are gathered with (Game Audio's), of
+  ## those whose plugin is on (decoders).
+  decoders.scanExtensions()
 
 proc mediaExtensions*(): seq[string] =
-  ## The files the player gathers and offers: game audio's only while the
-  ## Game Audio plugin is on (gameAudioOn).
-  if gameAudioOn(): MediaExtensions else: OtherMediaExtensions
+  ## The files the player gathers and offers: the decoders' only while their
+  ## plugin is on.
+  OtherMediaExtensions & decoders.scanExtensions()
 
 const SubtitleExtensions* = ["srt", "ass", "ssa", "vtt", "sub", "sup", "idx", "smi"]
 
@@ -1171,4 +1162,4 @@ proc isImageFile*(path: string): bool =
 proc isMediaFile*(path: string): bool =
   ## A file a folder's files are gathered with (mediaExtensions).
   let ext = path.splitFile.ext.toLowerAscii.strip(chars = {'.'})
-  if gameAudioOn(): ext in MediaExtensions else: ext in OtherMediaExtensions
+  ext in OtherMediaExtensions or decoders.scans(ext)

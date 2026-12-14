@@ -3,7 +3,9 @@
 ## and a lightweight instance that renders seek-bar thumbnails.
 
 import std/[algorithm, atomics, json, math, osproc, sequtils, strutils, os, tables, times]
-import mpv, videogl, spherical, gpumem, coverart, modstream, midistream, cue, folderpics, wsaud, m2c, vgm
+import mpv, videogl, spherical, gpumem, coverart, modstream, midistream, cue, folderpics, wsaud, m2c
+from decoders import entryFile, decodes, isSongEntry, songTitle, duration
+from decodestream import isDecodedStream
 from config import AudioExtensions
 from ytdlp import YtdlSubLangs, linkSphere, hlsSphere
 
@@ -473,7 +475,7 @@ proc newPlayer*(volume: float, muted, osd: bool, pictureOnly = false): Player =
   modstream.register(h)  # module streams
   midistream.register(h)  # MIDI files, through FluidSynth
   wsaud.register(h)  # Westwood .aud, decoded from its start
-  vgm.register(h)  # game audio, through vgmstream
+  decodestream.register(h)  # the decoders' (game audio, through vgmstream)
   # mpv's log goes to stderr only when MMP_DEBUG is set; load failures surface
   # in the status bar regardless. Errors come in anyway, for yt-dlp's
   # (hookError).
@@ -921,7 +923,7 @@ proc handleProp(p: Player, id: Prop, ev: ptr MpvEventProperty) =
     # one held in memory: nothing downloaded.
     if d != nil and ev.format == fmtNode and not p.source.startsWith("mmpmod://") and
        not p.source.startsWith("mmpmidi://") and not p.source.startsWith("mmpaud://") and
-       not p.source.startsWith("mmpvgm://"):
+       not p.source.isDecodedStream:
       let j = cast[ptr MpvNode](d)[].toJson
       for r in j{"seekable-ranges"}.getElems:
         p.buffered.add (r{"start"}.getFloat, r{"end"}.getFloat)
@@ -2124,17 +2126,17 @@ proc start*(pr: Prober, path: string, timeout = 3.0) =
   pr.pending = path
   pr.info = MediaInfo()
   pr.deadline = epochTime() + timeout
-  if path.vgmFile.isVgmPath:
-    # Game audio: what vgmstream says of it (FFmpeg can't play most of it),
-    # its tags its .m2c's.
-    let v = vgm.info(path)
+  if path.entryFile.decodes:
+    # A decoder's (game audio): what it says of it (FFmpeg can't play most
+    # of it), its tags its .m2c's.
+    let v = decoders.info(path)
     if v.ok:
       pr.info.duration = v.duration
       pr.info.audioBitrate = v.bitrate.float
       let side = readSide(path)
       pr.info.readTags(newJObject().overlay(side))
       pr.info.rg = sideGain(side).rg
-      if pr.info.title.len == 0 and path.isSubsongEntry: pr.info.title = path.subsongTitle
+      if pr.info.title.len == 0 and path.isSongEntry: pr.info.title = path.songTitle
       pr.pending = ""
       return
   pr.loaded = true

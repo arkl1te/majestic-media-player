@@ -1,25 +1,14 @@
 ## The file extensions played through vgmstream (vgm.nim): libvgmstream's
 ## own list (libvgmstream_get_extensions, release r2168: `nim c -r
-## src/vgm.nim` tells what changed after a new pin), without its "common"
+## src/plugins/gameaudio/vgm.nim` tells what changed after a new pin), without its "common"
 ## ones FFmpeg plays (wav, ogg, mp3...), the ones another of the player's
 ## formats has (tracker modules: ams, dbm, imf, med, nst, stm, stx; .aud,
 ## Westwood's; .idx, VobSub subtitles; asf, ogv: VgmOthersExtensions) and
 ## VgmVideoExtensions.
 ##
-## Game audio is a plugin (plugins.nim, id "gameaudio"): `gameAudioOn` says
-## whether it's turned on. Off, the player leaves these files to FFmpeg and
-## gathers none of them (vgm.isVgmPath, config.mediaExtensions).
-
-import std/atomics
-
-var gameAudioOff: Atomic[bool]  ## read from any thread (the probers too); on until set
-
-proc gameAudioOn*(): bool =
-  ## Whether the Game Audio plugin is on (View > Plugins...).
-  not gameAudioOff.load(moRelaxed)
-
-proc setGameAudioOn*(on: bool) =
-  gameAudioOff.store(not on, moRelaxed)
+## They're the Game Audio plugin's decoder's (vgm.gameDecoder): turned off,
+## the player leaves these files to FFmpeg and gathers none of them
+## (decoders).
 
 const VgmOthersExtensions* = [
   ## vgmstream's, but another of the player's formats.
@@ -96,3 +85,12 @@ const VgmNoScanExtensions* = [
   "4", "8", "l", "r", "v", "w", "x", "3ds", "ai", "abc", "audio", "bms", "cat", "cd", "chd",
   "chk", "data", "dic", "dvi", "gcm", "hd", "hdr", "int", "map", "ms", "n64", "nds", "no",
   "pcm", "pk", "pos", "ps3", "raw", "res", "sig", "sli", "svg", "txth", "vb", "wad", "xnb"]
+
+const UsualExtensions* = [
+  ## The common game audio types: Options > Formats offers them without
+  ## Show all types on Windows (the desktop's MIME database has none of them).
+  "adx", "hca", "brstm", "bcstm", "bfstm", "bwav", "dsp", "at3", "at9", "fsb", "wem",
+  "xwb", "awb", "acb", "xma", "msf", "vag", "ads", "nus3audio", "lopus", "txtp"]
+
+static:
+  for e in UsualExtensions: doAssert e in VgmExtensions and e notin VgmNoScanExtensions, e

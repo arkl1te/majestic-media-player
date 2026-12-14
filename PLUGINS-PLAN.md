@@ -348,19 +348,44 @@ Claude, in three steps, each leaving the player buildable and checked:
    event-driven loop). The menus are already data (`PluginMenu`, turned into the player's by
    `addPluginMenu`), without the change counter yet (Phase 2).
 
-   Found while recording the baseline (pre-existing, not fixed in step 1): a dropped link naming
-   the module the random fetch is also getting runs two jobs on one `.part` file; one curl
-   rewrites it while the other job's unzip thread has it memory-mapped: SIGBUS in
-   `openZipArchive`. Repro: `tmp/plugbase/scenarios.sh ma_collide`.
+   Found while recording the baseline, fixed after step 1 (its own commit): a dropped link naming
+   the module the random fetch is also getting ran two jobs on one `.part` file; one curl
+   rewrote it while the other job's unzip thread had it memory-mapped: SIGBUS in
+   `openZipArchive`. Names in use are now reserved (`reserved`, and a placeholder `.part` for
+   other players sharing the cache), and each unzip's result waits for its own job (`unzipDone`;
+   a job polling first used to throw the other's away). Repro: `tmp/plugbase/scenarios.sh
+   ma_collide` (base-bin crashes there). Left as it was: that random job still downloads the
+   same module again ("name (2).ext"), the song coming twice.
 2. **`decoders.nim` + Game Audio behind it**
-   - [ ] Registry: `probe`, `subsongs`, `open/read/seek/close`, `info`, `extensions`.
-   - [ ] Replace every direct `vgm` import (player, library, waveform, rgscan, loopclips,
-     mediainfo, m2c, options, config).
-   - [ ] Generic `mmpplug://<id>/...` stream replaces `mmpvgm://`; check that no saved playlist,
-     history or queue stores `mmpvgm://` URLs (only plain paths and `<file>#<n>` may be stored).
-   - [ ] Replace `gameAudioOn()` / `GameAudioExtensions` with the registry's extension set;
-     Options > Formats and file associations read it.
-   - [ ] Song-in-a-bank entries (`<file>#<n>`, `withSubsongs`) through `subsongs`.
+   - [x] Registry `src/decoders.nim` (no mpv): `register`, on/off per plugin (atomic, any
+     thread), `decoderOf` / `decodes`, extensions and kinds, `<file>#<n>` song entries
+     (`splitEntry`, `entryFile`, `withSongs`, `songExists`, `songTitle`), `probe` (any thread),
+     `info` (cached on the app's thread; the decoder's `stamp` follows its settings).
+   - [x] `src/decodestream.nim`: the float WAV stream (moved from vgm.nim unchanged), mpv's
+     `mmpplug://<plugin>/<n>` and `renderOpen/Read/Close` for the waveform, ReplayGain and loop
+     clips. The decoder gives `open` (format), `render` (its own buffer: one copy into mpv's, as
+     before), `seek(frame, ended)`, `close` (`Hot`: proc pointers alone, read on mpv's threads).
+   - [x] Game Audio in `src/plugins/gameaudio/` (`vgm.nim` binds vgmstream, `vgmexts.nim`,
+     `plugin.nim`); `Plugin.decoder`; `loadPlugins` registers it and sets it on or off;
+     `togglePlugin` does it for any decoder and has the Library walk again.
+   - [x] Every direct `vgm` import replaced (player, library, waveform, rgscan, loopclips,
+     mediainfo, m2c, options, config, libtypes, plugins, majestic).
+   - [x] `mmpplug://` replaces `mmpvgm://`: `source` only goes to mpv's `loadfile`, never saved;
+     the user's config and cache hold no `mmpvgm://` (checked 2026-12-13).
+   - [x] `gameAudioOn()` / `GameAudioExtensions` / `PluginInfo.types` replaced by the registry
+     (`decodedExtensions`, `scans`, `filters`, `decoders.types`); `UsualExtensions` moved into
+     `vgmexts.nim`.
+   - [x] Songs in a bank through the decoder's `songs` (`withSongs`).
+
+   Stopgap until step 3: Options > Game Audio's settings (`gameLoopCount`, `gameFadeSeconds`,
+   `gameFadeDelay`, `gameIgnoreLoops`) stay the player's; `syncSettings` calls the plugin's
+   exported `setLoops`, and options.nim asks `decoders.isOn("gameaudio")` /
+   `available("gameaudio")`. The `vgmdump` step stays in majestic.nim.
+
+   Checked: `tmp/plugbase/bytes` (old vgm.nim from HEAD against the new stack: 32 whole streams
+   and 384 seeks under four loop settings, byte-identical, a bank with distinct songs too;
+   reading speed equal); the suite (28 checks, Properties screenshots and new `ga_seek`,
+   `ga_bank3` included) matches; timings equal when runs alternate; `nim check --os:windows`.
 3. **Shared pieces**
    - [ ] Options pages from a schema; Options > Game Audio first (`gameLoopCount`,
      `gameFadeSeconds`, `gameFadeDelay`), fitting without scrolling.

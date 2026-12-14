@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds libvgmstream (vendor/vgmstream, pinned in deps.lock), the decoder of
-# game audio formats (src/vgm.nim), as a static library the player links in:
+# game audio formats (src/plugins/gameaudio/vgm.nim), as a static library the player links in:
 # vendor/vgmstream-build. Sourced by tools/build.sh, which builds it again
 # only when the pinned commit or this script changes.
 #
