@@ -459,7 +459,11 @@ Done in sub-steps, each verified against the baseline and committed by the user:
     528 seeks, settings changed through the SDK); 48 suite checks match; timings equal; the test
     plugin's command (keys, palette, F1, global keys on X11) through its library; the installed
     player finds the plugin in the data folder; `nim check --os:windows` for both.
-- [ ] 2.2 ModArchive Music a library (all of the Host's verbs in use).
+- [x] **2.2 ModArchive Music a library** (2026-12-14): `plugins/modarchive/src/`, every
+  library's main module `plugins/<id>/src/lib.nim`; the player builds no plugin in any more.
+  Found by the suite and fixed: the loader made menu actions and commands as closures in a
+  loop, all sharing the loop's id (every item ran the last one's action); one helper proc per
+  closure now. The test plugin has two commands since, to catch that.
 - [ ] 2.3 Manifests: the plugin list, names and descriptions from `plugins/<id>/manifest.json`
   (`plugins.nim`'s `Plugins` constant goes; the test plugin's `-d:mmpTestPlugin` too).
 - [ ] 2.4 Safety: hook timing to the Run Log, crash attribution, skip-file / start-off; ASan target.

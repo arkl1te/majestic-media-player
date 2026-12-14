@@ -109,6 +109,15 @@ proc hostCall(ctx: pointer, verbName, args: cstring): cstring {.cdecl, gcsafe.} 
 
 # --- its menus ------------------------------------------------------------------------
 
+proc menuAction(l: Loaded, id: int): proc () =
+  ## A closure of its own for each id: closures made in a loop would share
+  ## the loop's variable, every item running the last one's action.
+  if id == 0: return nil
+  result = proc () = discard l.pluginCall("menuAction", %*{"id": id})
+
+proc commandRun(l: Loaded, id: string): proc () =
+  result = proc () = discard l.pluginCall("runCommand", %*{"id": id})
+
 proc addMenu(l: Loaded, m: PluginMenu, items: JsonNode) =
   ## The plugin's menu (as the interface has it) as a hostapi one: its
   ## actions go back to the plugin by id.
@@ -116,8 +125,7 @@ proc addMenu(l: Loaded, m: PluginMenu, items: JsonNode) =
   for it in items:
     let label = it{"label"}.getStr
     let enabled = it{"enabled"}.getBool(true)
-    let id = it{"action"}.getInt(0)
-    let act = if id == 0: nil else: (proc () = discard l.pluginCall("menuAction", %*{"id": id}))
+    let act = l.menuAction(it{"action"}.getInt(0))
     case it{"kind"}.getStr
     of "item": m.item(label, enabled, act)
     of "check": m.check(label, it{"checked"}.getBool, enabled, act)
@@ -208,5 +216,5 @@ proc loadPlugin*(path: string, host: Host): tuple[plugin: Plugin, error: string]
   for c in d{"commands"}:
     let id = c{"id"}.getStr
     p.commands.add PluginCommand(id: id, label: c{"label"}.getStr, hint: c{"hint"}.getStr,
-      run: proc () = discard l.pluginCall("runCommand", %*{"id": id}))
+      run: l.commandRun(id))
   (p, "")

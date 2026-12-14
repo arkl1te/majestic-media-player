@@ -16,7 +16,7 @@ all: $(BIN) plugins
 # Nim runtime: no main, no signal handlers of their own (the player's crash
 # log keeps its), malloc for memory (threads of the player's call in), and
 # mmp_plugin_init the only symbol they show.
-PLUGINS      := gameaudio
+PLUGINS      := gameaudio modarchive
 PLUGIN_EXT   := so
 PLUGIN_FLAGS := -d:release --app:lib --noMain -d:useMalloc -d:noSignalHandler --hints:off \
                 --passC:-fvisibility=hidden --passL:-Wl,--version-script=$(CURDIR)/sdk/exports.map
@@ -27,7 +27,7 @@ plugins: $(PLUGIN_LIBS)
 # Each one after the player (vgmstream, Game Audio's, is built with it).
 define plugin_rule
 plugins/$(1)/$(1).$(PLUGIN_EXT): $$(wildcard plugins/$(1)/src/*.nim) $$(wildcard sdk/*) deps.lock | $(BIN)
-	$$(NIM) c $$(PLUGIN_FLAGS) -o:$$@ plugins/$(1)/src/$(1).nim
+	$$(NIM) c $$(PLUGIN_FLAGS) -o:$$@ plugins/$(1)/src/lib.nim
 endef
 $(foreach p,$(PLUGINS) testplug,$(eval $(call plugin_rule,$(p))))
 

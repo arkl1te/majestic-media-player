@@ -19,7 +19,6 @@ from loopclips import nil  # its request/poll/cancel would clash with waveform's
 import plugins
 import hostapi
 from std/json import JsonNode
-from plugins/modarchive/plugin import newModArchivePlugin
 import pluginload
 from trash import nil  # its poll/running would clash with others'
 from folderpics import formatTitle, fileFields
@@ -4666,20 +4665,17 @@ proc newHost(a: App, id: string): Host =
 # --- plugins ----------------------------------------------------------------------
 
 proc loadPlugins(a: App) =
-  ## Every plugin, in Plugins' order (plugins).
+  ## Every plugin, in Plugins' order (plugins): a library each (pluginload),
+  ## where the player looks for plugins.
   for info in Plugins:
-    case info.id
-    of "modarchive": a.plugins.add newModArchivePlugin(a.newHost(info.id))
-    else:
-      # A library (pluginload), where the player looks for plugins.
-      let path = findPluginLibrary(info.id)
-      if path.len == 0:
-        stderr.writeLine "plugins: ", info.id, " isn't installed (", pluginDirs().join(", "), ")"
-        continue
-      let (p, error) = loadPlugin(path, a.newHost(info.id))
-      if error.len > 0: stderr.writeLine "plugins: ", info.id, " ", error
-      elif p.id != info.id: stderr.writeLine "plugins: ", path, " is ", p.id, ", not ", info.id
-      else: a.plugins.add p
+    let path = findPluginLibrary(info.id)
+    if path.len == 0:
+      stderr.writeLine "plugins: ", info.id, " isn't installed (", pluginDirs().join(", "), ")"
+      continue
+    let (p, error) = loadPlugin(path, a.newHost(info.id))
+    if error.len > 0: stderr.writeLine "plugins: ", info.id, " ", error
+    elif p.id != info.id: stderr.writeLine "plugins: ", path, " is ", p.id, ", not ", info.id
+    else: a.plugins.add p
   # Their decoders (Game Audio's), on or off with them; their types follow.
   # Their Options pages; their settings as they start (settingsChanged later).
   for p in a.plugins:
