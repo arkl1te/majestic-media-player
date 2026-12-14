@@ -20,7 +20,7 @@ import plugins
 import hostapi
 from std/json import JsonNode
 from plugins/modarchive/plugin import newModArchivePlugin
-from plugins/gameaudio/plugin import newGameAudioPlugin, setLoops, GameLoops
+from plugins/gameaudio/plugin import newGameAudioPlugin
 from trash import nil  # its poll/running would clash with others'
 from folderpics import formatTitle, fileFields
 from std/uri import encodeUrl, decodeUrl, parseUri, decodeQuery, UriParseError
@@ -880,6 +880,7 @@ type
     pluginTimerId: int        ## the last timer's id
     pluginRg: seq[PluginRg]   ## the plugins' analyses, first come first
     playSig: string           ## playback as plugins were last told of it (playbackChanged)
+    pluginSettingsSeen: Table[string, string]  ## each plugin's settings as last told of them
     syncWin: Window
     syncSk: Silky
     syncUi: Ui
@@ -4578,7 +4579,9 @@ proc newHost(a: App, id: string): Host =
     player: proc (): PlayerState =
       let p = a.player
       PlayerState(loaded: p.loaded, playing: p.playing, stopped: p.stopped, fileLoops: a.fileLoops,
-        path: p.path, entry: a.playingEntry, timePos: p.timePos, duration: p.duration, speed: p.speed),
+        path: p.path, entry: a.playingEntry, entryTitle: p.path.fileTitle, source: p.source,
+        timePos: p.timePos, duration: p.duration, speed: p.speed, channels: p.audioChannels,
+        rate: p.audioRate, title: a.window.title),
     place: proc (): PlayingPlace =
       let ti = a.tabPlaying
       PlayingPlace(tab: ti, defaultTab: a.scratchTab, inDefault: ti in 0 ..< a.tabs.len and a.tabs[ti].scratch,
@@ -4660,10 +4663,14 @@ proc loadPlugins(a: App) =
     of "gameaudio": a.plugins.add newGameAudioPlugin(a.newHost(info.id))
     else: discard
   # Their decoders (Game Audio's), on or off with them; their types follow.
+  # Their Options pages; their settings as they start (settingsChanged later).
   for p in a.plugins:
     if p.decoder.probe != nil:
       decoders.register(p.id, p.decoder)
       decoders.setOn(p.id, a.cfg.pluginOn(p.id))
+    setPluginPage(p.id, p.options)
+    a.pluginSettingsSeen[p.id] = a.cfg.pluginSettingsText(p.id)
+  a.optionsDlg.pluginOn = proc (id: string): bool = a.cfg.pluginOn(id)
   a.cfg.followPlugins()  # the plugins' types in Options > Formats
 
 proc togglePlugin(a: App, id: string) =
@@ -8688,9 +8695,13 @@ proc applyOsd(a: App) =
 proc syncSettings(a: App) =
   ## Pushes the player-facing options to mpv (and the title) when they change.
   let c = a.cfg
-  # Game Audio's, the player's own settings till Options > Game Audio is the plugin's.
-  setLoops(GameLoops(count: c.gameLoopCount, fade: c.gameFadeSeconds, delay: c.gameFadeDelay,
-                     ignore: c.gameIgnoreLoops))
+  # A plugin's settings changed (its Options page, live, or put back by
+  # Cancel): it's told.
+  for p in a.plugins:
+    let now = c.pluginSettingsText(p.id)
+    if a.pluginSettingsSeen.getOrDefault(p.id) != now:
+      a.pluginSettingsSeen[p.id] = now
+      if p.settingsChanged != nil: p.settingsChanged()
   let key = &"{c.showOsd}|{c.osdTimestamp}|{c.showMillis}|{c.showRemaining}|{c.showFrames}|{c.subLangs}|{c.audioLangs}|{c.subDelay}|{a.subs.delay}|" &
     &"{c.subPaths}|{c.titleFullPath}|{c.titleUseMediaTitle}|{c.subFont}|{c.subBold}|{c.subItalic}|" &
     &"{c.subSize}|{c.subSpacing}|{c.subLineSpacing}|{c.subColor}|{c.subOpacity}|{c.subOutlineSize}|{c.subOutlineColor}|" &
@@ -22603,12 +22614,6 @@ proc runScriptStep(a: App, st: ScriptStep) =
     " fullscreen=", a.fullscreen, " t=", a.player.timePos.formatFloat(ffDecimal, 2)
   of "pldump": stderr.writeLine "playlist ", a.plIndex, " ", $a.playlist.mapIt(it.extractFilename)
   of "plugtoggle": a.togglePlugin(arg)  # id: as its checkbox in View > Plugins... does
-  of "vgmdump":  # the file playing as a game audio stream (vgmstream) or not
-    let p = a.player
-    stderr.writeLine "vgm path=", p.path.extractFilename, " source=", p.source, " duration=",
-      p.duration.formatFloat(ffDecimal, 3), " t=", p.timePos.formatFloat(ffDecimal, 2),
-      " channels=", p.audioChannels, " rate=", p.audioRate, " title=", a.window.title,
-      " entry=", p.path.fileTitle
   of "gkdump": stderr.writeLine a.globalKeys.dump  # the global keys held, and how each fares
   of "plgroupdump":  # the playlist's groups as last drawn: text, first entry, count
     stderr.writeLine "plgroups ", $a.plGroups, " lines=", $a.plLines, " sel=", $a.plSelection,
@@ -22792,15 +22797,16 @@ proc runScriptStep(a: App, st: ScriptStep) =
       " sys=", (if ctrlHeld(): "C" else: "-"), (if shiftHeld(): "S" else: "-"), (if altHeld(): "A" else: "-")
   of "hintscroll": a.hintScroll = parseFloat(arg)  # status bar key hints, clamped when drawn
   of "optfit":  # each Options page's height as last drawn, and the room it has
-    for pg in OptionsPage:
+    for pg in pagesInOrder():
       let f = a.optionsDlg.fit[pg]
-      stderr.writeLine "optfit ", pg, " ", int(f.content), " / ", int(f.room),
+      stderr.writeLine "optfit ", pg.title, " ", int(f.content), " / ", int(f.room),
         (if f.content > f.room + 0.5: " OVERFLOW" else: "")
   of "optfind": a.optionsDlg.find = arg  # the Options search bar's text
   of "optpage":
     a.ensureOptionsWindow()
     for p in OptionsPage:
-      if ($p).toLowerAscii.startsWith(arg.toLowerAscii): a.optionsDlg.selectPage(a.optUi, p)
+      if p.title.len > 0 and p.title.toLowerAscii.startsWith(arg.toLowerAscii):
+        a.optionsDlg.selectPage(a.optUi, p)
   of "optkey":  # id [combo]: Options > Keys; gives the command combo ("none" clears), else asks for a key
     for act in KeyAction:
       if $act == st.args[0]:

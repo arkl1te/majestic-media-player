@@ -274,11 +274,6 @@ type
                                    # preset cycling switches to
     soundFont*: string = ""        # the SoundFont MIDI files play with when their folder
                                    # has none (midistream.soundFontFor)
-    gameLoopCount*: float = 2      # Options > Game Audio: times a game song's loop plays
-                                   # (vgmstream), then
-    gameFadeSeconds*: float = 10   # this long a fade out,
-    gameFadeDelay*: float = 0      # this long after the last loop;
-    gameIgnoreLoops*: bool = false # played straight through instead, its loop points ignored
     trackerPitch*: float = 0       # the tracker button's pitch shift, semitones
     trackerStretch*: bool = true   # samples stretched with the speed (mpv's time
                                    # stretching); off, they play as written, only the
@@ -477,11 +472,17 @@ proc pluginSetting*(c: Config, id, key: string): JsonNode =
   if o != nil and o.kind == JObject: o{key} else: nil
 
 proc setPluginSetting*(c: var Config, id, key: string, value: JsonNode) =
-  var o = c.pluginSettings.getOrDefault(id)
-  if o == nil or o.kind != JObject:
-    o = newJObject()
-    c.pluginSettings[id] = o
+  ## Into a new object, never the one there: copies of the config (Options'
+  ## cfgBefore, put back by Cancel) share theirs.
+  let was = c.pluginSettings.getOrDefault(id)
+  let o = if was != nil and was.kind == JObject: was.copy else: newJObject()
   o[key] = value
+  c.pluginSettings[id] = o
+
+proc pluginSettingsText*(c: Config, id: string): string =
+  ## A plugin's settings as text, to tell whether they changed.
+  let o = c.pluginSettings.getOrDefault(id)
+  if o == nil: "" else: $o
 
 var loadedJson: JsonNode  ## the config file as loadConfig read it, before this version saved it
 

@@ -2,10 +2,10 @@
 ## tree view) and the selected page on the right. Edits apply to the config
 ## live; the caller snapshots it beforehand so Cancel can undo them.
 
-import std/[os, strutils, sequtils, strformat, math, tables, times, algorithm]
+import std/[os, strutils, sequtils, strformat, math, tables, times, algorithm, json]
 import silky, vmath, bumpy, chroma, pixie
 import ui, theme, config, assoc, keymap, websave, mediainfo, screenpick, fontlist, gpumem, library
-import globalkeys, plugins
+import globalkeys, plugins, hostapi
 from decoders import nil
 
 type
@@ -20,7 +20,6 @@ type
     opOnline = "Online"
     opWeb = "Media Cache"
     opAudioFiles = "Audio Files"
-    opGameAudio = "Game Audio"
     opCovers = "Covers"
     opVisualizer = "Visualizer"
     opReplayGain = "ReplayGain"
@@ -29,6 +28,7 @@ type
     opLibraries = "Libraries"
     opMisc = "Miscellaneous"
     opSystem = "System"
+    opPlugin1, opPlugin2, opPlugin3, opPlugin4  ## the plugins' pages (pluginPages)
 
   OptionsAction* = enum
     oaNone, oaOk, oaCancel
@@ -129,6 +129,7 @@ type
     globalInfo*: proc (act: KeyAction, k: KeyCombo): tuple[known: bool,
       state: GlobalKeyState, trigger: string]  ## how a global key fares; set by the caller
     canConfigureGlobal*: bool   ## the desktop can show its settings for global keys
+    pluginOn*: proc (id: string): bool  ## a plugin is turned on (its page shown); set by the caller
     findScroll: float32         ## the search results' scroll
 
   Pane = object
@@ -145,10 +146,11 @@ type
     hits: array[OptionsPage, int]  ## while searching: the rows each page matched
 
 const
-  Tree = [(opPlayer, 0), (opInterface, 1), (opPlaylists, 1), (opFormats, 1), (opPaths, 1), (opKeys, 1), (opPlayback, 0),
-          (opOnline, 1), (opWeb, 1), (opAudioFiles, 1), (opGameAudio, 1), (opCovers, 1),
-          (opVisualizer, 1), (opReplayGain, 1), (opSubtitles, 0),
-          (opSubStyle, 1), (opLibraries, 0), (opMisc, 0), (opSystem, 0)]
+  BuiltTree = [(opPlayer, 0), (opInterface, 1), (opPlaylists, 1), (opFormats, 1), (opPaths, 1), (opKeys, 1), (opPlayback, 0),
+               (opOnline, 1), (opWeb, 1), (opAudioFiles, 1), (opCovers, 1),
+               (opVisualizer, 1), (opReplayGain, 1), (opSubtitles, 0),
+               (opSubStyle, 1), (opLibraries, 0), (opMisc, 0), (opSystem, 0)]
+    ## The player's own pages; the plugins' go in where they say (tree).
   Parents = {opPlayer, opPlayback, opSubtitles}
   TreeWidth = 180'f32
   TreeRow = 22'f32
@@ -158,10 +160,54 @@ const
 
 proc newOptionsDialog*(): OptionsDialog = OptionsDialog(expanded: Parents)
 
+# --- the plugins' pages ----------------------------------------------------------
+# A plugin's page (hostapi's PluginOptions) takes a slot of OptionsPage, its
+# rows drawn by pluginPage from the plugin's items, its values the plugin's
+# settings (Config.pluginSettings).
+
+type PluginPage = object
+  id: string                  ## the plugin's; "" for a slot not taken
+  options: PluginOptions
+  under, after: OptionsPage   ## where it goes in the tree; after == under: first
+
+var pluginPages: array[opPlugin1 .. opPlugin4, PluginPage]
+
+proc pageNamed(title: string): (bool, OptionsPage) =
+  for (q, _) in BuiltTree:
+    if $q == title: return (true, q)
+
+proc setPluginPage*(id: string, o: PluginOptions) =
+  ## A plugin's page, in the next free slot, as the plugins load.
+  if o.items == nil: return
+  let (hasUnder, under) = pageNamed(o.under)
+  if not hasUnder: return
+  let (hasAfter, after) = pageNamed(o.after)
+  for slot in opPlugin1 .. opPlugin4:
+    if pluginPages[slot].id.len == 0:
+      pluginPages[slot] = PluginPage(id: id, options: o, under: under,
+        after: if hasAfter: after else: under)
+      return
+
+proc title*(p: OptionsPage): string =
+  ## Its name in the tree: a plugin's page's its own.
+  if p in opPlugin1 .. opPlugin4: pluginPages[p].options.title else: $p
+
+proc tree(): seq[(OptionsPage, int)] =
+  ## The tree's pages in order, at their level: the plugins' after the page
+  ## they follow (or first under the one they hang under).
+  for (q, level) in BuiltTree:
+    result.add (q, level)
+    for slot in opPlugin1 .. opPlugin4:
+      if pluginPages[slot].id.len > 0 and pluginPages[slot].after == q: result.add (slot, 1)
+
+proc pagesInOrder*(): seq[OptionsPage] =
+  ## Every page in the tree's order, the plugins' among them (on or off).
+  for (q, _) in tree(): result.add q
+
 proc parentOf(p: OptionsPage): OptionsPage =
   ## The tree node p hangs off; p itself for a top-level node.
   result = p
-  for (q, level) in Tree:
+  for (q, level) in tree():
     if q == p: return
     if level == 0: result = q
 
@@ -199,13 +245,14 @@ proc selectPage*(d: OptionsDialog, ui: Ui, p: OptionsPage) =
 
 # --- tree ---------------------------------------------------------------------
 
-proc shown(p: OptionsPage): bool =
-  ## Whether the page is there: Game Audio only while its plugin is on.
-  p != opGameAudio or decoders.isOn("gameaudio")
+proc shown(d: OptionsDialog, p: OptionsPage): bool =
+  ## Whether the page is there: a plugin's only while it's on.
+  p notin opPlugin1 .. opPlugin4 or
+    pluginPages[p].id.len > 0 and d.pluginOn != nil and d.pluginOn(pluginPages[p].id)
 
 proc visibleRows(d: OptionsDialog): seq[(OptionsPage, int)] =
-  for (p, level) in Tree:
-    if p.shown and (level == 0 or p.parentOf in d.expanded): result.add (p, level)
+  for (p, level) in tree():
+    if d.shown(p) and (level == 0 or p.parentOf in d.expanded): result.add (p, level)
 
 proc dotsH(ui: Ui, x1, x2, y: float32) =
   var x = x1.round
@@ -245,8 +292,6 @@ proc pageChanged(p: OptionsPage, c, before: Config): bool =
     differs(webKeepHours) or differs(webKeepOn) or differs(webSizeGB) or differs(webSizeOn)
   of opAudioFiles: differs(showTrackerChart) or differs(shortAudioDelay) or differs(shortAudioMs) or
     differs(soundFont)
-  of opGameAudio: differs(gameIgnoreLoops) or differs(gameLoopCount) or differs(gameFadeSeconds) or
-    differs(gameFadeDelay)
   of opCovers: differs(coverNames) or differs(showCover) or differs(showFileCover)
   of opVisualizer: differs(showVisualizer) or differs(avsBeatThreshold) or differs(avsBeatSensitivity)
   of opReplayGain: differs(replayGain) or differs(replayGainFallback) or
@@ -260,6 +305,9 @@ proc pageChanged(p: OptionsPage, c, before: Config): bool =
   of opLibraries: not sameScan(c.libraries, before.libraries) or differs(libraryAskTrash)
   of opMisc: differs(panStep) or differs(rotateStep) or differs(sizeStep)
   of opSystem: differs(loopFramesMB) or differs(renderMode)
+  of opPlugin1 .. opPlugin4:
+    let id = pluginPages[p].id
+    id.len > 0 and c.pluginSettingsText(id) != before.pluginSettingsText(id)
 
 proc drawTree(d: OptionsDialog, ui: Ui, r: Rect, keys: bool, changed, clashing: set[OptionsPage],
               hits: array[OptionsPage, int]) =
@@ -315,8 +363,8 @@ proc drawTree(d: OptionsDialog, ui: Ui, r: Rect, keys: bool, changed, clashing: 
     proc marked(pages: set[OptionsPage]): bool =
       ## p, or a child the collapsed p hides.
       p in pages or p in Parents and p notin d.expanded and
-        Tree.anyIt(it[0].parentOf == p and it[0] in pages)
-    let name = $p & (if marked(changed): "*" else: "")
+        tree().anyIt(it[0].parentOf == p and it[0] in pages)
+    let name = p.title & (if marked(changed): "*" else: "")
     let label = rect(lx, y + 2, ui.textSize(name).x + 10, TreeRow - 4)
     let rowR = rect(lx, y, r.x + r.w - lx - 4, TreeRow)
     let sel = d.page == p and not dim
@@ -324,7 +372,7 @@ proc drawTree(d: OptionsDialog, ui: Ui, r: Rect, keys: bool, changed, clashing: 
     # Search results from p, or from the children a collapsed p hides.
     var found = hits[p]
     if p in Parents and p notin d.expanded:
-      for (q, _) in Tree:
+      for (q, _) in tree():
         if q != p and q.parentOf == p: found += hits[q]
     let hit = dim and found > 0
     if hit:
@@ -333,7 +381,7 @@ proc drawTree(d: OptionsDialog, ui: Ui, r: Rect, keys: bool, changed, clashing: 
       let band = rect(label.x, label.y, rowR.x + rowR.w - label.x, label.h)
       ui.rect(band, if hov: colAccentDim else: colFindHit)
       ui.textIn(tag, rect(band.x + band.w - tw - 6, band.y, tw, band.h), colAccent, FontSmall)
-      if hov: ui.tip(rowR, &"{found} result(s) from {p}. Click to open it.")
+      if hov: ui.tip(rowR, &"{found} result(s) from {p.title}. Click to open it.")
     elif sel: ui.rect(label, colAccent)
     elif hov: ui.rect(label, colHover)
     if sel and focused: ui.focusRing(rect(label.x + 2, label.y + 2, label.w - 4, label.h - 4))
@@ -365,7 +413,7 @@ proc drawTree(d: OptionsDialog, ui: Ui, r: Rect, keys: bool, changed, clashing: 
 
 proc crumb(p: OptionsPage): string =
   ## Where a page sits in the tree, e.g. Player->Interface.
-  if p.parentOf == p: $p else: $p.parentOf & "->" & $p
+  if p.parentOf == p: p.title else: p.parentOf.title & "->" & p.title
 
 proc group(ui: Ui, p: var Pane, title: string) =
   if p.find.len > 0:            # its header waits for a matching row
@@ -384,7 +432,7 @@ proc show(ui: Ui, p: var Pane, texts: varargs[string]): bool =
   ## under their group's header naming where they come from; a click on it
   ## opens that page.
   if p.find.len == 0: return true
-  let hay = ($p.page & " " & p.title & " " & texts.join(" ")).toLowerAscii
+  let hay = (p.page.title & " " & p.title & " " & texts.join(" ")).toLowerAscii
   p.shown = p.find.allIt(it in hay)
   if p.shown: inc p.hits[p.page]
   if not p.shown or p.header: return p.shown
@@ -397,7 +445,7 @@ proc show(ui: Ui, p: var Pane, texts: varargs[string]): bool =
   ui.textIn(title, hr, if hov: colAccent else: colTextDim, FontSmall)
   ui.rect(rect(hr.x + hr.w + 8, p.y + 10, max(0'f32, p.w - hr.w - 8), 1), colBorder)
   if hov:
-    ui.tip(hr, "Open " & $p.page)
+    ui.tip(hr, "Open " & p.page.title)
     if ui.pressed():
       ui.consumeClick()
       p.jump = true
@@ -504,7 +552,7 @@ proc resultRow(ui: Ui, p: var Pane, label, value: string, valueW = 0'f32): bool 
   let hov = ui.hover(r)
   if hov:
     ui.rect(r, colHover)
-    ui.tip(r, "Open " & $p.page)
+    ui.tip(r, "Open " & p.page.title)
   ui.textIn(ui.ellipsize(label, r.w - vw - 16), rect(r.x + 8, r.y, r.w - vw - 16, r.h), colText)
   ui.textIn(ui.ellipsize(value, vw - 8, FontSmall), rect(r.x + r.w - vw, r.y, vw - 8, r.h),
     colTextDim, FontSmall)
@@ -1611,20 +1659,33 @@ proc audioFilesPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane) =
   ui.numberRow(p, "o-shortaudioms", "Delay (milliseconds)", c.shortAudioMs, 50, 1, 60_000)
   ui.hint(p, "A file shorter than this is followed by this much silence before the next item.")
 
-proc gameAudioPage(ui: Ui, c: var Config, p: var Pane) =
-  ui.group(p, "Game audio")
-  ui.hint(p, "ADX, HCA, BRSTM, BFSTM, FSB, Wwise, ATRAC3/9, XMA and hundreds more formats play")
-  ui.hint(p, "through vgmstream. A file holding several songs gets a playlist entry for each.")
-  if not decoders.available("gameaudio"):
-    ui.hint(p, "This build has no vgmstream: they play only where FFmpeg reads them.")
-  ui.group(p, "Songs that loop")
-  ui.radioRow(p, "o-gameloop", "Play the loop over, then fade out", c.gameIgnoreLoops, false)
-  ui.numberRow(p, "o-gameloops", "Times the loop plays", c.gameLoopCount, 1, 1, 100, 1)
-  ui.numberRow(p, "o-gamefade", "Fade out (seconds)", c.gameFadeSeconds, 1, 0, 600, 1)
-  ui.numberRow(p, "o-gamefadedelay", "Fade delay (seconds)", c.gameFadeDelay, 1, 0, 600, 1)
-  ui.hint(p, "Fade delay: how long the song plays on after its last loop before the fade starts.")
-  ui.radioRow(p, "o-gamenoloop", "Ignore loop points: play the file through once", c.gameIgnoreLoops, true)
-  ui.hint(p, "Changes apply from the next file opened, its length included.")
+proc pluginPage(ui: Ui, c: var Config, p: var Pane, slot: OptionsPage) =
+  ## A plugin's page: its items as the player's own rows, their values its
+  ## settings (set only as they change).
+  let pg = pluginPages[slot]
+  if pg.options.items == nil: return
+  for it in pg.options.items():
+    let id = "o-" & pg.id & "-" & it.key
+    var cur = c.pluginSetting(pg.id, it.key)
+    if cur == nil: cur = it.default
+    case it.kind
+    of okGroup: ui.group(p, it.label)
+    of okHint: ui.hint(p, it.label)
+    of okCheck:
+      var v = cur != nil and cur.kind == JBool and cur.getBool
+      let was = v
+      ui.checkRow(p, id, it.label, v)
+      if v != was: c.setPluginSetting(pg.id, it.key, %v)
+    of okRadio:
+      var v = $cur
+      let option = $it.value
+      ui.radioRow(p, id & "-" & option, it.label, v, option)
+      if v == option and $cur != option: c.setPluginSetting(pg.id, it.key, it.value)
+    of okNumber:
+      var v = if cur != nil and cur.kind in {JFloat, JInt}: cur.getFloat else: 0.0
+      let was = v
+      ui.numberRow(p, id, it.label, v, it.step, it.lo, it.hi, it.decimals)
+      if v != was: c.setPluginSetting(pg.id, it.key, %v)
 
 proc replayGainPage(ui: Ui, c: var Config, p: var Pane) =
   ui.group(p, "Mode")
@@ -2665,7 +2726,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
   ## before is the config when it opened, for the pages with unsaved changes.
   let w = ui.window
   # A page of a plugin turned off gives way to the one above it.
-  if not d.page.shown: d.selectPage(ui, opAudioFiles)
+  if not d.shown(d.page): d.selectPage(ui, pluginPages[d.page].after)
   # Keys that belong to the window, not to a text field being edited.
   let keys = ui.focusId.len == 0
   let enter = keys and (w.buttonPressed[KeyEnter] or w.buttonPressed[NumpadEnter])
@@ -2692,7 +2753,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
   let body = rect(r.x + 16, findR.y + findR.h + 10, r.w - 32, r.h - 16 - 58 - findR.h - 10)
   let treeR = rect(body.x, body.y, TreeWidth, body.h)
   var changed: set[OptionsPage]
-  for (page, _) in Tree:
+  for (page, _) in tree():
     if page.pageChanged(c, before): changed.incl page
   let clashing = c.keyClashes.card > 0
   # On the Keys page its list shows them already.
@@ -2715,8 +2776,8 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
   if searching:
     # Every page in the tree's order, keeping the rows that match.
     p.find = strutils.splitWhitespace(d.find.toLowerAscii)
-    for (page, _) in Tree:
-      if not page.shown: continue
+    for (page, _) in tree():
+      if not d.shown(page): continue
       p.page = page
       case page
       of opPlayer: playerPage(ui, c, p)
@@ -2729,7 +2790,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
       of opOnline: onlinePage(ui, c, p)
       of opWeb: d.webPage(ui, c, p, pageR.y + pageR.h)
       of opAudioFiles: d.audioFilesPage(ui, c, p)
-      of opGameAudio: gameAudioPage(ui, c, p)
+      of opPlugin1 .. opPlugin4: pluginPage(ui, c, p, page)
       of opCovers: coversPage(ui, c, p)
       of opVisualizer: visualizerPage(ui, c, p)
       of opReplayGain: replayGainPage(ui, c, p)
@@ -2752,7 +2813,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
     of opOnline: onlinePage(ui, c, p)
     of opWeb: d.webPage(ui, c, p, pageR.y + pageR.h)
     of opAudioFiles: d.audioFilesPage(ui, c, p)
-    of opGameAudio: gameAudioPage(ui, c, p)
+    of opPlugin1 .. opPlugin4: pluginPage(ui, c, p, d.page)
     of opCovers: coversPage(ui, c, p)
     of opVisualizer: visualizerPage(ui, c, p)
     of opReplayGain: replayGainPage(ui, c, p)
@@ -2782,7 +2843,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
     d.fit[d.page] = (contentH, pageR.h)
     if contentH > pageR.h + 0.5 and d.page notin d.overflowed:
       d.overflowed.incl d.page
-      stderr.writeLine "Options > ", d.page, " is ", int(contentH - pageR.h),
+      stderr.writeLine "Options > ", d.page.title, " is ", int(contentH - pageR.h),
         " px taller than the window: its last rows can't be seen"
   if p.jump:                    # a search result was clicked: open its page
     d.find = ""

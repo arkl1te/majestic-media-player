@@ -35,7 +35,11 @@ type
     fileLoops*: bool      ## Repeat File is on
     path*: string         ## the file open; "" for none
     entry*: string        ## its playlist entry (a bank's song: "<file>#<n>")
+    entryTitle*: string   ## the entry as the playlist names it (a song's own name)
+    source*: string       ## what mpv opened instead of path: a decoder's stream...; "" for path
     timePos*, duration*, speed*: float
+    channels*, rate*: int ## the decoded sound's; 0 for none
+    title*: string        ## the window's title
 
   PlayingPlace* = object
     ## Where the entry playing is.
@@ -101,11 +105,39 @@ type
     stamp*: proc (): int {.nimcall, gcsafe.}  ## its settings' version (how songs play):
                               ## what's known of a song is kept while it's the same
 
+  OptionKind* = enum
+    okGroup,                  ## a group's header (label)
+    okHint,                   ## a line of small text under what it explains (label)
+    okCheck,                  ## a checkbox: key's bool
+    okRadio,                  ## a radio button: key set to value
+    okNumber                  ## a number field: key's float, step, lo..hi, decimals
+
+  OptionItem* = object
+    ## A row of a plugin's Options page (Plugin.options), drawn as the
+    ## player's own pages are, its value one of the plugin's settings.
+    kind*: OptionKind
+    label*: string
+    key*: string              ## the setting (check, radio, number)
+    value*: JsonNode          ## radio: what picking it sets
+    default*: JsonNode        ## the setting's value while it's not set
+    step*, lo*, hi*: float    ## number
+    decimals*: int
+
+  PluginOptions* = object
+    ## A plugin's page in Options (none while it's turned off).
+    title*: string            ## its name in the tree
+    under*: string            ## the page it hangs under ("Playback")
+    after*: string            ## the page it follows there ("Audio Files"); "": first
+    items*: proc (): seq[OptionItem]  ## its rows, asked for as the page is drawn
+
   Plugin* = object
     ## What a plugin gives the player, each proc nil for nothing; called only
     ## while it's turned on in View > Plugins...
     id*: string
     decoder*: Decoder                       ## formats it plays (probe nil: none)
+    options*: PluginOptions                 ## its Options page (items nil: none)
+    settingsChanged*: proc ()               ## its settings changed (its Options page, live,
+                                            ## or put back by Cancel)
     runMenu*: proc (m: PluginMenu)          ## fills its submenu of Run
     videoMenu*: proc (m: PluginMenu)        ## its items on top of the video's menu
     playlistMenu*: proc (m: PluginMenu, paths: seq[string])  ## and of the playlist's and
@@ -196,9 +228,27 @@ proc sep*(m: PluginMenu) =
 
 # --- settings ----------------------------------------------------------------------
 
+proc group*(label: string): OptionItem = OptionItem(kind: okGroup, label: label)
+
+proc hint*(label: string): OptionItem = OptionItem(kind: okHint, label: label)
+
+proc checkOption*(key, label: string, default: bool): OptionItem =
+  OptionItem(kind: okCheck, key: key, label: label, default: %default)
+
+proc radioOption*(key, label: string, value, default: JsonNode): OptionItem =
+  OptionItem(kind: okRadio, key: key, label: label, value: value, default: default)
+
+proc numberOption*(key, label: string, default, step, lo, hi: float, decimals = 0): OptionItem =
+  OptionItem(kind: okNumber, key: key, label: label, default: %default, step: step, lo: lo,
+    hi: hi, decimals: decimals)
+
 proc boolSetting*(h: Host, key: string, default: bool): bool =
   let v = h.setting(key)
   if v != nil and v.kind == JBool: v.getBool else: default
 
 proc setBool*(h: Host, key: string, value: bool) =
   h.setSetting(key, %value)
+
+proc floatSetting*(h: Host, key: string, default: float): float =
+  let v = h.setting(key)
+  if v != nil and v.kind in {JFloat, JInt}: v.getFloat else: default

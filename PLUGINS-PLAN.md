@@ -387,12 +387,26 @@ Claude, in three steps, each leaving the player buildable and checked:
    reading speed equal); the suite (28 checks, Properties screenshots and new `ga_seek`,
    `ga_bank3` included) matches; timings equal when runs alternate; `nim check --os:windows`.
 3. **Shared pieces**
-   - [ ] Options pages from a schema; Options > Game Audio first (`gameLoopCount`,
-     `gameFadeSeconds`, `gameFadeDelay`), fitting without scrolling.
-   - [ ] Plugin menu items on video / playlist menus marked contextual automatically.
-   - [ ] Plugin commands in Options > Keys, global keys included.
-   - [ ] Plugin-registered test-script steps; `plugdump`, `vgmdump` move into the plugins.
+   - [x] Options pages from a schema (hostapi's `PluginOptions`, `OptionItem`: group, hint,
+     check, radio, number), drawn by options.nim's `pluginPage` with the pages' own rows, in
+     plugin slots of `OptionsPage` (`opPlugin1`..`opPlugin4`) placed by `tree` after the page
+     they name; values in `Config.pluginSettings[id]`, copy-on-write so Cancel restores them;
+     `settingsChanged` as they change (live and on Cancel). Options > Game Audio is the first:
+     pixel-identical, fits (297 of 574 px).
+   - [x] Game Audio's settings are the plugin's (`loopCount`, `fadeSeconds`, `fadeDelay`,
+     `ignoreLoops`), carried over once from the config's `game*` keys; the step 2 stopgap
+     (`syncSettings` calling `setLoops`) is gone.
+   - [x] Plugin menu items on video / playlist / Library menus marked contextual: already the
+     player's doing (markContextual after the plugins' items), nothing for plugins to do.
+   - [ ] Plugin commands in Options > Keys, global keys included: waits for the user's
+     decision (which commands, and now or in Phase 2).
+   - [x] Plugin-registered test-script steps: `plugdump`, `modarcready` (step 1), `vgmdump`
+     (Game Audio's; `PlayerState` gained source, channels, rate, title, entryTitle).
    - [ ] `post`, when something needs it (events and timers came in step 1).
+
+   Checked: 36 suite checks match the baseline (new: `ga_optpage`, `ga_optoff` screenshots,
+   `ga_loops3` / `ga_noloop` migrated settings); `tmp/plugbase/unit/cow.nim` (Cancel restores
+   plugin settings); timings equal when runs alternate; `nim check --os:windows`.
 
 Baseline kit (`tmp/plugbase/`): `start.sh` / `stop.sh` (nested KWin, private D-Bus),
 `scenarios.sh [filter]` (BIN=..., OUT=out/<name>), `compare.py out/base out/<name>`,
