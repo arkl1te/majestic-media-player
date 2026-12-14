@@ -138,7 +138,7 @@ proc wantedKeys*(c: Config): seq[GlobalKey] =
     if not ok or k.trigger.len == 0: continue
     let id = globalId(a, k)
     if result.anyIt(it.id == id): continue
-    result.add GlobalKey(id: id, label: Actions[a].label, combo: k)
+    result.add GlobalKey(id: id, label: a.about.label, combo: k)
 
 proc actionOf*(id: string): tuple[ok: bool, action: KeyAction] =
   findAction(id.split(':')[0])

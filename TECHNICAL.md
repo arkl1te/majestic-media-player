@@ -564,6 +564,17 @@ it held, to commit.
   with a list under it (`cmdEdit`, `cmdInput`, `drawCmds`), then the key
   pressed. `keymap.combos` gives both; `builtinCombos` the command's own.
   Only added keys can be global.
+  A plugin's commands (hostapi's `PluginCommand`, `Plugin.commands`) take slots of `KeyAction`
+  (`kaPlugin1`..`kaPlugin16`, `registerCommand` as the plugins load) in the Plugins group: id
+  `plugin-<plugin>-<command>` (keymap's `$` gives a slot's; letters, digits and dashes, as
+  global keys need), label and hint the plugin's (`about`, for every command), no default key.
+  `commands` goes through those there are, the plugins' only while turned on (`setCommandsOn`
+  from `loadPlugins` and `togglePlugin`, which also has the global keys held again,
+  `globalsStale`): off, they leave Options, the palette, the F1 window and the status bar's
+  hints, their keys do nothing and stay in the config. Run by `runAction` (`runPluginCommand`).
+  No plugin of the player's own has one; a build with `-d:mmpTestPlugin` adds the test kits'
+  Test Plugin (`src/plugins/testplug/`, one command: Say hello). Script commands `act` and
+  `optkey` take a plugin's command by id, `f1dump` prints the F1 window's groups.
 - `src/globalkeys.nim` holds the added keys marked Global in Options ▸ Keys
   while other programs have the keyboard, applied when Options closes. One
   running player holds them (a lock next to the instance socket; the others
@@ -1385,6 +1396,7 @@ it held, to commit.
 | `src/midistream.nim`, `src/fluidsynth.nim` | MIDI files played through FluidSynth as a WAV stream mpv reads; the SoundFont lookup |
 | `src/wsaud.nim` | Westwood .aud: IMA ADPCM decoded from the start into a WAV stream mpv reads (seeks at full loudness), true lengths |
 | `src/plugins/gameaudio/vgm.nim`, `vgmexts.nim`, `plugin.nim` | Game Audio: vgmstream bound as a decoder (open, render, seek, close, probe), looped and faded; its extensions; the plugin |
+| `src/plugins/testplug/plugin.nim` | The test kits' plugin (built with `-d:mmpTestPlugin` alone): one command, to test plugin commands |
 | `src/decoders.nim` | The plugins' decoders: their extensions and kinds, on or off by plugin, songs of a file as `<file>#<n>` entries, what's known of a song (cached) |
 | `src/decodestream.nim` | A decoder's song as a float WAV stream: `mmpplug://` for mpv, and read from its start for the waveform, ReplayGain and loop clips |
 | `src/rgscan.nim` | ReplayGain measured (ffmpeg decoding, BS.1770 loudness on a thread) and written to the selected files' tags |
@@ -1412,7 +1424,7 @@ it held, to commit.
 | `src/instance.nim`, `src/peers.nim`, `src/ipc.nim` | Single-instance hand-over, Synchronize links, local sockets |
 | `src/syncdlg.nim` | Synchronize ▸ Properties window (masters, slaves, offset, looping) |
 | `src/plugins.nim` | The plugins' list, whether each is on (config `plugins`), and the View ▸ Plugins... window |
-| `src/hostapi.nim` | What a plugin may ask of the player (`Host`) and gives it (`Plugin`): verbs, copies of the state, menus and Options pages as data, decoders, settings, timers |
+| `src/hostapi.nim` | What a plugin may ask of the player (`Host`) and gives it (`Plugin`): verbs, copies of the state, menus and Options pages as data, commands, decoders, settings, timers |
 | `src/plugins/modarchive/plugin.nim` | ModArchive Music: Play, songs fetched ahead and added, links, its menus, ReplayGain first, migration and Refresh Tags, all through hostapi |
 | `src/plugins/modarchive/modarchive.nim` | ModArchive Music's side of the web: a random module found and downloaded from modarchive.org into the cache by year uploaded, its page's tags in its .m2c, unzipped on a thread |
 | `src/mediactl*.nim` | Task bar media controls (MPRIS / Windows thumbnail toolbar) |

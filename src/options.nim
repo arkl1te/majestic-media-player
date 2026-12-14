@@ -977,8 +977,8 @@ proc assignKeys*(d: OptionsDialog, c: var Config, act: KeyAction, ks: seq[KeyCom
   d.noteAdded = -1
   let own = c.builtinCombos(act)
   d.keyNote =
-    if own.len == 0: Actions[act].label & ": no key"
-    else: Actions[act].label & ": " & own.mapIt($it).join(" / ")
+    if own.len == 0: act.about.label & ": no key"
+    else: act.about.label & ": " & own.mapIt($it).join(" / ")
 
 proc setKey(d: OptionsDialog, c: var Config, act: KeyAction, k: KeyCombo, slot = -1) =
   ## k in place of act's own key number slot, else as another one.
@@ -990,7 +990,7 @@ proc setKey(d: OptionsDialog, c: var Config, act: KeyAction, k: KeyCombo, slot =
 proc addedLabel(c: Config, i: int): string =
   ## Added key i's command, as the list names it.
   let (ok, act) = findAction(c.addedKeys[i].action)
-  if ok: Actions[act].label else: "No command"
+  if ok: act.about.label else: "No command"
 
 proc sameKeys(desktop: string, k: KeyCombo): bool =
   ## The desktop's name for a key (Qt's "Ctrl+Num+5" on KDE) is k's, in any
@@ -1046,7 +1046,7 @@ proc addedMatches(d: OptionsDialog, c: Config, i: int): bool =
   ## the words added and global.
   let x = c.addedKeys[i]
   let (ok, act) = findAction(x.action)
-  let hay = ("added " & (if ok: Actions[act].label & " " & $Actions[act].group else: "") &
+  let hay = ("added " & (if ok: act.about.label & " " & $act.about.group else: "") &
     " " & x.key & (if x.global: " global" else: "")).toLowerAscii
   strutils.splitWhitespace(d.keySearch.toLowerAscii).allIt(it in hay)
 
@@ -1056,12 +1056,12 @@ proc cmdMatches(d: OptionsDialog, c: Config): seq[KeyAction] =
   let q = d.cmdQuery.strip
   if q.len == 0:
     for g in KeyGroup:
-      for a in KeyAction:
-        if Actions[a].group == g: result.add a
+      for a in commands():
+        if a.about.group == g: result.add a
     return
   var scored: seq[(int, int, KeyAction)]
-  for a in KeyAction:
-    let sc = searchScore(Actions[a].label, $Actions[a].group & " " & c.keysText(a), q)
+  for a in commands():
+    let sc = searchScore(a.about.label, $a.about.group & " " & c.keysText(a), q)
     if sc >= 0: scored.add (-sc, scored.len, a)
   scored.sort()
   result = scored.mapIt(it[2])
@@ -1108,7 +1108,7 @@ proc pickCmd(d: OptionsDialog, ui: Ui, c: var Config, act: KeyAction) =
   if i notin 0 ..< c.addedKeys.len: return
   c.addedKeys[i].action = $act
   d.noteAdded = i
-  d.keyNote = Actions[act].label & (if c.addedKeys[i].key.len > 0: ": " & c.addedKeys[i].key else: "")
+  d.keyNote = act.about.label & (if c.addedKeys[i].key.len > 0: ": " & c.addedKeys[i].key else: "")
   if parseCombo(c.addedKeys[i].key).key == ButtonUnknown: d.capAfter = i
 
 proc addRow(d: OptionsDialog, ui: Ui, c: var Config) =
@@ -1166,11 +1166,11 @@ proc drawCmds(d: OptionsDialog, ui: Ui, c: Config) =
     if hi: ui.rect(rr, colAccent)
     elif mouse.inside(rr): ui.rect(rr, colHover)
     # Its group on the right, dim.
-    let g = $Actions[m[i]].group
+    let g = $m[i].about.group
     let gw = ui.textSize(g, FontSmall).x
     ui.textIn(g, rect(rr.x + rr.w - gw - 14, rr.y, gw + 4, rr.h),
       if hi: colOnAccent else: colTextDim, FontSmall)
-    ui.textIn(ui.ellipsize(Actions[m[i]].label, rr.w - gw - 36),
+    ui.textIn(ui.ellipsize(m[i].about.label, rr.w - gw - 36),
       rect(rr.x + 8, rr.y, rr.w - gw - 28, rr.h), if hi: colOnAccent else: colText)
   if m.len > CmdRows:
     let th = max(16'f32, r.h * CmdRows / m.len.float32)
@@ -1182,11 +1182,11 @@ proc keysResults(d: OptionsDialog, ui: Ui, c: Config, p: var Pane) =
   ## selects it in the list.
   for g in KeyGroup:
     ui.group(p, $g)
-    for act in KeyAction:
-      if Actions[act].group != g: continue
+    for act in commands():
+      if act.about.group != g: continue
       let key = c.keysText(act)
-      if ui.show(p, Actions[act].label, key) and
-         ui.resultRow(p, Actions[act].label, if key.len > 0: key else: "None", 190):
+      if ui.show(p, act.about.label, key) and
+         ui.resultRow(p, act.about.label, if key.len > 0: key else: "None", 190):
         d.keySearch = ""
         d.keySel = act
         d.selAdded = -1
@@ -1250,8 +1250,8 @@ proc keysPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: floa
       result.rows.add (rkAdded, KeyGroup.low, KeyAction.low, i)
     for g in KeyGroup:
       var first = true
-      for act in KeyAction:
-        if Actions[act].group != g or not c.matchesSearch(act, d.keySearch): continue
+      for act in commands():
+        if act.about.group != g or not c.matchesSearch(act, d.keySearch): continue
         if first:
           result.rows.add (rkHeader, g, act, -1)
           first = false
@@ -1388,7 +1388,7 @@ proc keysPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: floa
       let x = c.addedKeys[row.i]
       let (ok, act) = findAction(x.action)
       let ev = ui.textField(CmdFocus, cell, d.cmdQuery,
-        if ok: Actions[act].label else: "Type the command's name")
+        if ok: act.about.label else: "Type the command's name")
       if eeChanged in ev:
         d.cmdHi = 0
         d.cmdTop = 0
@@ -1406,7 +1406,7 @@ proc keysPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: floa
         if ok: fg elif accent: colOnAccent else: colTextDisabled)
       if ui.hover(cell): ui.tip(cell, "Double-click (or F2) to pick another command")
     else:
-      ui.textIn(ui.ellipsize(Actions[row.act].label, labelW - 12), rect(r.x + 20, r.y, labelW, rowH), fg)
+      ui.textIn(ui.ellipsize(row.act.about.label, labelW - 12), rect(r.x + 20, r.y, labelW, rowH), fg)
     # Global, for added keys: a box to tick, yellow when the desktop or
     # another program stands in its way.
     let ghov = added and ui.hover(gr)
@@ -1492,7 +1492,7 @@ proc keysPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: floa
       c.removeCombo(row.act, k)
       d.noteFor = row.act
       d.noteAdded = -1
-      d.keyNote = Actions[row.act].label & ": " & $k & " removed"
+      d.keyNote = row.act.about.label & ": " & $k & " removed"
   if rows.len == 0:
     ui.textIn("No matching commands", inner, colTextDim, FontSmall, h = CenterAlign)
   ui.sk.popClipRect()
@@ -1543,7 +1543,7 @@ proc keysPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane, bottom: floa
     (if onAdded: d.noteAdded == d.selAdded else: d.noteAdded < 0 and d.noteFor == d.keySel)
   let note =
     if d.capturing:
-      let name = if onAdded: c.addedLabel(d.selAdded) else: Actions[d.keySel].label
+      let name = if onAdded: c.addedLabel(d.selAdded) else: d.keySel.about.label
       if onAdded and not findAction(c.addedKeys[d.selAdded].action).ok: "Press the key; Esc cancels."
       else: "Press a key for \"" & name & "\"; Esc cancels."
     elif d.cmdEdit >= 0: "Type to find the command; Enter, Tab or a click picks it, Esc cancels."

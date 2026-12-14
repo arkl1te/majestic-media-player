@@ -164,7 +164,7 @@ check per pass (timers due? anything posted?) whatever the number of plugins.
 - Options pages come from a schema (checkbox, choice, number, text, path, list), drawn by the
   player, laid out to fit without scrolling (split by topic if needed). Options > Game Audio is the
   first one.
-- Commands registered as `plugin.<id>.<command>` in Options > Keys (global keys too).
+- Commands registered as `plugin-<id>-<command>` in Options > Keys (global keys too).
 - Test-script steps registered by plugins (`plugdump`, `vgmdump` move into them).
 
 ### 3.6 Manifest and install layout
@@ -398,12 +398,21 @@ Claude, in three steps, each leaving the player buildable and checked:
      (`syncSettings` calling `setLoops`) is gone.
    - [x] Plugin menu items on video / playlist / Library menus marked contextual: already the
      player's doing (markContextual after the plugins' items), nothing for plugins to do.
-   - [ ] Plugin commands in Options > Keys, global keys included: waits for the user's
-     decision (which commands, and now or in Phase 2).
+   - [x] Plugin commands (hostapi's `PluginCommand`, `Plugin.commands`) in slots of `KeyAction`
+     (`kaPlugin1`..`kaPlugin16`, group Plugins): id `plugin-<plugin>-<command>` (dashes, not
+     the dots planned: global key ids go in KDE's settings file), no default key; in Options >
+     Keys (search too), keys and added keys, global keys, the palette, the status bar hints
+     and the F1 window; a plugin turned off: gone, keys inert but kept. The user's call
+     (2026-12-14): plugins may offer commands; ModArchive Music offers none. Tested with a
+     test-only plugin (`-d:mmpTestPlugin`, `src/plugins/testplug/`).
    - [x] Plugin-registered test-script steps: `plugdump`, `modarcready` (step 1), `vgmdump`
      (Game Audio's; `PlayerState` gained source, channels, rate, title, entryTitle).
    - [ ] `post`, when something needs it (events and timers came in step 1).
 
+   Checked (commands): the test build binds, runs, lists, hides and keeps its command's
+   keys (`tp_*` scenarios, `f1dump`), holds it as an X11 global key and lets go of it as the
+   plugin turns off (`tmp/plugbase/gk`); the normal build's Options > Keys, search, F1 window,
+   status bar hints and palette match the baseline (48 checks).
    Checked: 36 suite checks match the baseline (new: `ga_optpage`, `ga_optoff` screenshots,
    `ga_loops3` / `ga_noloop` migrated settings); `tmp/plugbase/unit/cow.nim` (Cancel restores
    plugin settings); timings equal when runs alternate; `nim check --os:windows`.
@@ -568,7 +577,7 @@ so they belong in Phase 2 itself.
 
 ### 9.4 Data that outlives versions
 
-- **Ids are permanent** (config on/off and settings, cache paths, `plugin.<id>.<command>` key and
+- **Ids are permanent** (config on/off and settings, cache paths, `plugin-<id>-<command>` key and
   global-key bindings, script steps); display names may change.
 - **Nothing stored as `mmpplug://`**: playlists, history, queue store plain paths and
   `<file>#<n>`.

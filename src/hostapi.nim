@@ -123,6 +123,15 @@ type
     step*, lo*, hi*: float    ## number
     decimals*: int
 
+  PluginCommand* = object
+    ## A command a plugin offers (Plugin.commands): listed in Options > Keys
+    ## under Plugins, with no key until one is set there (global too), and in
+    ## the command palette.
+    id*: string               ## its own, letters, digits and dashes: "next-song"
+    label*: string            ## sentence case, for Options and the F1 window ("Next random song")
+    hint*: string             ## Title Case, for the status bar's key hints ("Next Random Song")
+    run*: proc ()
+
   PluginOptions* = object
     ## A plugin's page in Options (none while it's turned off).
     title*: string            ## its name in the tree
@@ -136,6 +145,7 @@ type
     id*: string
     decoder*: Decoder                       ## formats it plays (probe nil: none)
     options*: PluginOptions                 ## its Options page (items nil: none)
+    commands*: seq[PluginCommand]           ## commands keys can be set for
     settingsChanged*: proc ()               ## its settings changed (its Options page, live,
                                             ## or put back by Cancel)
     runMenu*: proc (m: PluginMenu)          ## fills its submenu of Run

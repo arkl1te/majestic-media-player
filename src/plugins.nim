@@ -27,18 +27,23 @@ type
     paNone, paToggle, paClose
 
 const
-  Plugins* = [
-    PluginInfo(id: "modarchive", name: "ModArchive Music",
+  ModArchiveInfo = PluginInfo(id: "modarchive", name: "ModArchive Music",
       description: "Plays music modules from modarchive.org at random, one after another, " &
         "in the Default playlist.",
       adds: "Run > ModArchive Music; a ModArchive plugin submenu on the video's, the playlist's and the Library's menus",
-      onByDefault: true),
-    PluginInfo(id: "gameaudio", name: "Game Audio",
+      onByDefault: true)
+  GameAudioInfo = PluginInfo(id: "gameaudio", name: "Game Audio",
       description: "Plays game music through vgmstream (ADX, HCA, BRSTM, FSB, Wwise, XMA " &
         "and hundreds more), looped as games play it.",
       adds: "Options > Game Audio; game audio files to Open File, folders, the Library and " &
         "Options > Formats; a playlist entry per song in a bank",
-      onByDefault: true)]
+      onByDefault: true)
+  Plugins* =
+    when defined(mmpTestPlugin):  # the test kits' (plugins/testplug)
+      [ModArchiveInfo, GameAudioInfo, PluginInfo(id: "testplug", name: "Test Plugin",
+        description: "For tests alone: a command keys can be set for.",
+        adds: "Say hello (test plugin) to Options > Keys", onByDefault: true)]
+    else: [ModArchiveInfo, GameAudioInfo]
   CardH = 128'f32  ## a plugin's card and the gap under it
   PluginsSize* = ivec2(560, int32(40 + Plugins.len.float32 * CardH + 72))
 

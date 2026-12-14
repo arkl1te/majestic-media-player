@@ -21,6 +21,7 @@ import hostapi
 from std/json import JsonNode
 from plugins/modarchive/plugin import newModArchivePlugin
 from plugins/gameaudio/plugin import newGameAudioPlugin
+when defined(mmpTestPlugin): from plugins/testplug/plugin import newTestPlugin
 from trash import nil  # its poll/running would clash with others'
 from folderpics import formatTitle, fileFields
 from std/uri import encodeUrl, decodeUrl, parseUri, decodeQuery, UriParseError
@@ -1155,6 +1156,7 @@ type
     mediaPollAt, mediaStateAt: float  # when to look at each next, see syncMediaControls
     globalKeys: GlobalKeys    # commands' keys that work while other programs have the keyboard
     heldKeys: seq[AddedKey]   # cfg.addedKeys as globalKeys holds them
+    globalsStale: bool        # held again though unchanged: a plugin with commands turned on or off
     title: string
     hintsKey: string
     fitPending: bool
@@ -3831,8 +3833,9 @@ proc syncGlobalKeys(a: App) =
   ## Options' live edits wait for OK, so the desktop doesn't ask about each
   ## tick (KDE asks to confirm every new global key).
   let g = a.globalKeys
-  if a.overlay != ovOptions and a.cfg.addedKeys != a.heldKeys:
+  if a.overlay != ovOptions and (a.cfg.addedKeys != a.heldKeys or a.globalsStale):
     a.heldKeys = a.cfg.addedKeys
+    a.globalsStale = false
     g.setKeys(a.cfg.wantedKeys)
   for id in g.poll():
     let (ok, act) = actionOf(id)
@@ -4661,6 +4664,8 @@ proc loadPlugins(a: App) =
     case info.id
     of "modarchive": a.plugins.add newModArchivePlugin(a.newHost(info.id))
     of "gameaudio": a.plugins.add newGameAudioPlugin(a.newHost(info.id))
+    of "testplug":
+      when defined(mmpTestPlugin): a.plugins.add newTestPlugin(a.newHost(info.id))
     else: discard
   # Their decoders (Game Audio's), on or off with them; their types follow.
   # Their Options pages; their settings as they start (settingsChanged later).
@@ -4669,6 +4674,10 @@ proc loadPlugins(a: App) =
       decoders.register(p.id, p.decoder)
       decoders.setOn(p.id, a.cfg.pluginOn(p.id))
     setPluginPage(p.id, p.options)
+    for c in p.commands:
+      if not registerCommand(p.id, c.id, c.label, c.hint, c.run):
+        stderr.writeLine "plugins: no room for ", p.id, "'s command ", c.id
+    setCommandsOn(p.id, a.cfg.pluginOn(p.id))
     a.pluginSettingsSeen[p.id] = a.cfg.pluginSettingsText(p.id)
   a.optionsDlg.pluginOn = proc (id: string): bool = a.cfg.pluginOn(id)
   a.cfg.followPlugins()  # the plugins' types in Options > Formats
@@ -4687,6 +4696,10 @@ proc togglePlugin(a: App, id: string) =
       a.library.configure(a.cfg.libraries)
   if not on:
     a.dropPluginTimers(id)
+  # Its commands come or go: their keys, global ones held again.
+  setCommandsOn(id, on)
+  for p in a.plugins:
+    if p.id == id and p.commands.len > 0: a.globalsStale = true
   for p in a.plugins:
     if p.id == id:
       let hook = if on: p.turnedOn else: p.turnedOff
@@ -13816,17 +13829,18 @@ proc paletteRoot(a: App): MenuNode =
       let has = p.loaded and p.tracks.anyIt(it.kind == kind)
       play.check(label, "", has and p.selectedTrack(kind) == 0, enabled = has,
         action = bindAct(toggleTrack, (kind, prop)))
-  # The commands that only have a key, in the menu of their group.
-  for act in PaletteKeyOnly:
+  # The commands that only have a key, in the menu of their group; the
+  # plugins' in Plugins.
+  for act in toSeq(PaletteKeyOnly) & toSeq(pluginCommands()):
     let name =
-      case Actions[act].group
+      case act.about.group
       of kgPlayback: "Play"
-      else: $Actions[act].group
+      else: $act.about.group
     var menu: MenuNode
     for c in result.children:
       if c.kind == mkSub and c.label == name: menu = c
     if menu == nil: menu = result.sub(name)
-    menu.item(Actions[act].hint, a.cfg.keyText(act),
+    menu.item(act.about.hint, a.cfg.keyText(act),
       action = bindAct(proc (x: KeyAction) = a.runAction(x), act))
 
 proc paletteNode(root: MenuNode, trail: seq[(string, int)]): MenuNode =
@@ -14643,6 +14657,7 @@ proc runAction(a: App, act: KeyAction) =
   of kaCommandPalette: a.showPalette()
   of kaCenter .. kaPanReset:
     a.runMenuPath(@["View", "Pan, Rotate & Zoom", PanMenuLabels[act]])
+  of kaPlugin1 .. kaPlugin16: runPluginCommand(act)  # a plugin's (keymap.registerCommand)
 
 proc rectKeys(a: App): bool  # rectangle drawing, below
 
@@ -16891,12 +16906,12 @@ proc modifierHints(a: App): seq[seq[KeyHint]] =
     # Clusters still on their default keys share one hint.
     for (acts, key, label) in [(@SubAlignActions, "Num1-9", "Align Subtitles"),
                                (@SubMoveActions, "Arrows", "Move Subtitles")]:
-      if Actions[acts[0]].group == g and acts.allIt(a.cfg.isDefault(it)) and
+      if acts[0].about.group == g and acts.allIt(a.cfg.isDefault(it)) and
          a.cfg.combos(acts[0]).len > 0 and a.cfg.combos(acts[0])[0].mods == mods:
         hints.add (key, label)
         for x in acts: done.incl x
-    for act in KeyAction:
-      if Actions[act].group != g or act in done: continue
+    for act in commands():
+      if act.about.group != g or act in done: continue
       if act in viewToggles and not all: continue
       let ks = a.cfg.combos(act).filterIt(it.mods == mods and it.key notin seTaken)
       if ks.len == 0: continue
@@ -16906,10 +16921,10 @@ proc modifierHints(a: App): seq[seq[KeyHint]] =
         of kaRotateCcw: "Rotate " & rot & " CCW"
         of kaCopyClipboard:
           if logSel and mods == {kmCtrl} and ks.anyIt(it.key == KeyC): "Copy Selected Text"
-          else: Actions[act].hint
+          else: act.about.hint
         of kaOpenClipboard:  # a picture becomes the quick cover
-          if a.quickCoverAllowed: "Open / Paste Cover" else: Actions[act].hint
-        else: Actions[act].hint
+          if a.quickCoverAllowed: "Open / Paste Cover" else: act.about.hint
+        else: act.about.hint
       hints.add (ks.mapIt(shortKeyName(it.key)).join("/"), label)
     if hints.len > 0: result.add hints
   if logSel and mods == {kmCtrl} and not result.anyIt(it.anyIt(it[1] == "Copy Selected Text")):
@@ -21924,6 +21939,10 @@ proc shortcutColumns(a: App): array[2, seq[ShortcutGroup]] =
       ("Select word / whole run log", "Double / Triple-click run log"),
       ("Draw on video / keep value (Run window)", "Click / Right-click rectangle icon"),
       ("Draw, resize or move the rectangle", "Drag video / its side / inside it")])]
+  # The plugins' commands that have a key.
+  var plugged: seq[(string, seq[KeyAction], string)]
+  for act in pluginCommands(): plugged.add (act.about.label, @[act], "")
+  result[1].add a.keyRows("Plugins", plugged)
   for col in result.mitems:
     col.keepItIf(it.rows.len > 0)
 
@@ -22732,7 +22751,9 @@ proc runScriptStep(a: App, st: ScriptStep) =
     a.menus.openContext(vec2(parseFloat(st.args[0]), parseFloat(st.args[1])))
   of "plmark": a.plMarks = st.args.mapIt(parseInt(it)); a.plSelected = a.plMarks[0]  # rows to select
   of "pladd": a.addToPlaylist(st.args)  # files into the shown playlist
-  of "act": a.runAction(parseEnum[KeyAction](arg))  # a command by its id, as the config names it
+  of "act":  # a command by its id, as the config names it (a plugin's too)
+    let (ok, act) = findAction(arg)
+    if ok: a.runAction(act) else: stderr.writeLine "act: no command ", arg
   of "next": a.navigate(1)
   of "prev": a.navigate(-1)
   of "eof": a.afterEof()  # as when the file ends
@@ -22796,6 +22817,9 @@ proc runScriptStep(a: App, st: ScriptStep) =
     stderr.writeLine "mods focused=", a.window.focused, " held=", a.window.heldMods,
       " sys=", (if ctrlHeld(): "C" else: "-"), (if shiftHeld(): "S" else: "-"), (if altHeld(): "A" else: "-")
   of "hintscroll": a.hintScroll = parseFloat(arg)  # status bar key hints, clamped when drawn
+  of "f1dump":  # the F1 window's groups and their rows, as it lists them
+    for col in a.shortcutColumns:
+      for g in col: stderr.writeLine "f1 ", g.title, " ", $g.rows.len, (if g.title == "Plugins": " " & $g.rows else: "")
   of "optfit":  # each Options page's height as last drawn, and the room it has
     for pg in pagesInOrder():
       let f = a.optionsDlg.fit[pg]
@@ -22808,7 +22832,7 @@ proc runScriptStep(a: App, st: ScriptStep) =
       if p.title.len > 0 and p.title.toLowerAscii.startsWith(arg.toLowerAscii):
         a.optionsDlg.selectPage(a.optUi, p)
   of "optkey":  # id [combo]: Options > Keys; gives the command combo ("none" clears), else asks for a key
-    for act in KeyAction:
+    for act in commands():
       if $act == st.args[0]:
         if st.args.len > 1:
           let k = if st.args[1] == "none": KeyCombo() else: parseCombo(st.args[1 .. ^1].join(" "))
@@ -22820,7 +22844,7 @@ proc runScriptStep(a: App, st: ScriptStep) =
     a.cfg.addedKeys.add AddedKey(action: st.args[0], key: st.args[1], global: st.args.len > 2)
   of "key":  # combo: runs the command bound to it, as pressing it would
     let k = parseCombo(arg)
-    for act in KeyAction:
+    for act in commands():
       if k in a.cfg.combos(act):
         a.runAction(act)
         break

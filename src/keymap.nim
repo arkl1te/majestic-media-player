@@ -22,6 +22,7 @@ type
     kgView = "View"
     kgPlaylist = "Playlist"
     kgPan = "Pan, Rotate & Zoom"
+    kgPlugins = "Plugins"         ## the plugins' commands (registerCommand)
 
   KeyAction* = enum
     ## The string is the command's id in the config.
@@ -122,6 +123,24 @@ type
     kaHeightUp = "increase-height"
     kaHeightDown = "decrease-height"
     kaPanReset = "pan-reset"
+    # The plugins' commands, in slots taken as the plugins load (registerCommand):
+    # their ids, labels and actions are the plugins' ($, about).
+    kaPlugin1 = "plugin-slot-1"
+    kaPlugin2 = "plugin-slot-2"
+    kaPlugin3 = "plugin-slot-3"
+    kaPlugin4 = "plugin-slot-4"
+    kaPlugin5 = "plugin-slot-5"
+    kaPlugin6 = "plugin-slot-6"
+    kaPlugin7 = "plugin-slot-7"
+    kaPlugin8 = "plugin-slot-8"
+    kaPlugin9 = "plugin-slot-9"
+    kaPlugin10 = "plugin-slot-10"
+    kaPlugin11 = "plugin-slot-11"
+    kaPlugin12 = "plugin-slot-12"
+    kaPlugin13 = "plugin-slot-13"
+    kaPlugin14 = "plugin-slot-14"
+    kaPlugin15 = "plugin-slot-15"
+    kaPlugin16 = "plugin-slot-16"
 
   ActionInfo* = tuple
     group: KeyGroup
@@ -130,7 +149,7 @@ type
     default: string               ## keys joined by '|'
 
 const
-  Actions*: array[KeyAction, ActionInfo] = [
+  BuiltActions: array[kaOpenFile .. kaPanReset, ActionInfo] = [
     (kgFile, "Open file", "Open File", "Ctrl+O"),
     (kgFile, "Load subtitle file", "Load Subtitle", "Ctrl+Shift+O"),
     (kgFile, "Load audio file", "Load Audio", ""),
@@ -239,6 +258,11 @@ const
     (kgPan, "Increase height", "+Height", "Ctrl+Numpad 8"),
     (kgPan, "Decrease height", "-Height", "Ctrl+Numpad 2"),
     (kgPan, "Reset", "Reset Pan, Rotate & Zoom", "")]
+  PluginActions* = {kaPlugin1 .. kaPlugin16}
+  BuiltIds = block:
+    var r: array[KeyAction, string]
+    for a in KeyAction: r[a] = system.`$`(a)
+    r
 
   SeekActions* = [kaSeek10, kaSeek20, kaSeek30, kaSeek40, kaSeek50,
                  kaSeek60, kaSeek70, kaSeek80, kaSeek90]
@@ -253,6 +277,60 @@ const
                 KeyNumLock, KeyEscape}
   MediaKeys* = {KeyMediaPlayPause .. KeyVolumeUp}
   BindableKeys* = {Key0 .. NumpadEqual} + MediaKeys - Unbindable
+
+# --- the plugins' commands ----------------------------------------------------
+# A plugin's command (hostapi's PluginCommand) takes a slot of KeyAction: its
+# id in the config is "plugin-<plugin>-<command>" (letters, digits and dashes,
+# as global keys need), it has no default key, and while its plugin is off it
+# isn't there (commands) and its keys do nothing (they stay in the config).
+
+type PluginCommandSlot = object
+  id: string                  ## "" for a slot not taken
+  plugin: string
+  about: ActionInfo
+  run: proc ()
+
+var
+  commandSlots: array[kaPlugin1 .. kaPlugin16, PluginCommandSlot]
+  commandsOff: set[KeyAction]  ## those whose plugin is turned off
+
+proc `$`*(a: KeyAction): string =
+  ## The command's id in the config.
+  if a in PluginActions: commandSlots[a].id else: BuiltIds[a]
+
+proc about*(a: KeyAction): ActionInfo =
+  ## Its group, label (Options, the F1 window), hint (status bar), default keys.
+  if a in PluginActions: commandSlots[a].about else: BuiltActions[a]
+
+proc registerCommand*(plugin, command, label, hint: string, run: proc ()): bool =
+  ## A plugin's command, in the next free slot, as the plugins load; false
+  ## when none is left.
+  for a in kaPlugin1 .. kaPlugin16:
+    if commandSlots[a].id.len == 0:
+      commandSlots[a] = PluginCommandSlot(id: "plugin-" & plugin & "-" & command, plugin: plugin,
+        about: (kgPlugins, label, hint, ""), run: run)
+      return true
+
+proc setCommandsOn*(plugin: string, on: bool) =
+  ## Its plugin turned on or off (View > Plugins..., and as the player starts).
+  for a in kaPlugin1 .. kaPlugin16:
+    if commandSlots[a].plugin == plugin:
+      if on: commandsOff.excl a else: commandsOff.incl a
+
+proc runPluginCommand*(a: KeyAction) =
+  if a in PluginActions and a notin commandsOff and commandSlots[a].run != nil:
+    commandSlots[a].run()
+
+iterator commands*(): KeyAction =
+  ## Every command there is: the player's, then those of the plugins turned on.
+  for a in kaOpenFile .. kaPanReset: yield a
+  for a in kaPlugin1 .. kaPlugin16:
+    if commandSlots[a].id.len > 0 and a notin commandsOff: yield a
+
+iterator pluginCommands*(): KeyAction =
+  ## The commands of the plugins turned on.
+  for a in kaPlugin1 .. kaPlugin16:
+    if commandSlots[a].id.len > 0 and a notin commandsOff: yield a
 
 proc keyName*(b: Button): string =
   case b
@@ -355,16 +433,16 @@ proc parseCombos*(s: string): seq[KeyCombo] =
     let k = parseCombo(part)
     if k.key != ButtonUnknown and k notin result: result.add k
 
-proc defaults*(a: KeyAction): seq[KeyCombo] = parseCombos(Actions[a].default)
+proc defaults*(a: KeyAction): seq[KeyCombo] = parseCombos(a.about.default)
 
 proc findAction*(id: string): tuple[ok: bool, action: KeyAction] =
   ## The command whose id is id.
-  for a in KeyAction:
+  for a in commands():
     if $a == id: return (true, a)
 
 proc builtinCombos*(c: Config, a: KeyAction): seq[KeyCombo] =
   ## The command's own keys (its defaults, or as changed), not those added.
-  parseCombos(c.keys.getOrDefault($a, Actions[a].default))
+  parseCombos(c.keys.getOrDefault($a, a.about.default))
 
 proc addedCombos*(c: Config, a: KeyAction): seq[KeyCombo] =
   ## The keys added to the command (Options > Keys > Add).
@@ -405,13 +483,13 @@ proc removeCombo*(c: var Config, a: KeyAction, k: KeyCombo) =
 
 proc actionsUsing*(c: Config, k: KeyCombo): seq[KeyAction] =
   if k.key == ButtonUnknown: return
-  for a in KeyAction:
+  for a in commands():
     if k in c.combos(a): result.add a
 
 proc keyClashes*(c: Config): set[KeyAction] =
   ## The commands sharing a key with another command.
   var seen: seq[(KeyCombo, KeyAction)]
-  for a in KeyAction:
+  for a in commands():
     for k in c.combos(a):
       for (other, b) in seen:
         if other == k: result.incl {a, b}
@@ -439,7 +517,7 @@ proc pressedAction*(c: Config, w: Window): tuple[ok: bool, action: KeyAction] =
   let pressed = w.buttonPressed
   if pressed.len == 0: return
   let mods = w.heldMods
-  for a in KeyAction:
+  for a in commands():
     for k in c.combos(a):
       if k.mods != mods: continue
       if pressed[k.key] or (k.key == KeyEnter and pressed[NumpadEnter]):
@@ -525,8 +603,8 @@ proc hasWordStart(hay, term: string): bool =
 proc matchesSearch*(c: Config, a: KeyAction, search: string): bool =
   ## Every word of search begins a word of the command's name, group or
   ## keys; or one of its synonyms begins a word of the name.
-  let label = Actions[a].label.toLowerAscii
-  let hay = label & " " & ($Actions[a].group).toLowerAscii & " " & c.keysText(a).toLowerAscii
+  let label = a.about.label.toLowerAscii
+  let hay = label & " " & ($a.about.group).toLowerAscii & " " & c.keysText(a).toLowerAscii
   for word in strutils.splitWhitespace(search.toLowerAscii):
     if not hay.hasWordStart(word) and not word.alternatives.anyIt(label.hasWordStart(it)):
       return false
