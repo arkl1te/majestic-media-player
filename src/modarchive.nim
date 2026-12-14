@@ -36,7 +36,7 @@ import std/[os, osproc, strutils, strformat, sequtils, algorithm, sets, tables, 
 from std/unicode import Rune, `$`
 import zippy/ziparchives
 import m2c
-from tracker import moduleDate
+from tracker import moduleTags
 
 const
   Site* = "https://modarchive.org/"
@@ -48,6 +48,7 @@ const
   UploadedField* = "MODARCHIVE_UPLOADED"  ## the day it was uploaded there, YYYY-MM-DD
   UnknownYear = "Unknown Year"            ## the folder of those whose page gave no day
   KeptBytes* = 256 * 1024 * 1024  ## the cache's modules, at most (prune)
+  BlacklistTries = 20  ## blacklisted songs in a row a random fetch passes over before failing
 
 type
   Module* = object
@@ -80,6 +81,8 @@ type
     error*: string     ## why it failed, once finished
     done*: bool
     reported: bool     ## poll has said it finished
+    random: bool       ## fetchRandom's: a blacklisted module is passed over
+    skipped: int       ## blacklisted modules the random page gave, in a row
 
 proc cacheRoot*(): string =
   getCacheDir("majestic-media-player") / "modarchive"
@@ -290,11 +293,35 @@ proc parseModulePage*(html: string, id: int): ModuleInfo =
 
 # --- keeping -----------------------------------------------------------------------
 
-proc dateOf(path: string, info: ModuleInfo): string =
-  ## The song's Date: the one the module itself holds (moduleDate), else
-  ## the day it was uploaded to the archive; "" for neither.
-  result = moduleDate(path)
-  if result.len == 0: result = info.uploaded
+proc squash(s: string): string =
+  ## Letters and digits alone, lowercase: "Heart Break!" as "heartbreak".
+  for c in s.toLowerAscii:
+    if c in {'a' .. 'z', '0' .. '9'}: result.add c
+
+proc fileArtist(path, title: string): string =
+  ## The artist the archive's file name gives, "artist_-_title.ext" (its
+  ## usual naming), when what follows "_-_" is the song's title on the
+  ## site; "" otherwise. A " (2)" freeName added is passed over.
+  var stem = path.splitFile.name
+  if stem.endsWith(")"):
+    let o = stem.rfind(" (")
+    if o > 0 and stem[o + 2 ..< stem.high].allCharsInSet(Digits): stem = stem[0 ..< o]
+  let i = stem.find("_-_")
+  if i <= 0 or title.squash.len == 0 or stem[i + 3 .. ^1].squash != title.squash: return
+  stem[0 ..< i].replace('_', ' ').strip
+
+proc ownTags(path: string, info: ModuleInfo): tuple[artists: seq[string], date: string] =
+  ## The song's Artist and Date. Artist: the archive's registered artists
+  ## (its pages name no other), else the one the module itself holds, else
+  ## the one its file name gives (fileArtist). Date: the one the module
+  ## holds, else the day it was uploaded. Empty for none.
+  let own = moduleTags(path)
+  result.artists = info.artists
+  if result.artists.len == 0 and own.artist.len > 0: result.artists = @[own.artist]
+  if result.artists.len == 0:
+    let a = fileArtist(path, info.title)
+    if a.len > 0: result.artists = @[a]
+  result.date = if own.date.len > 0: own.date else: info.uploaded
 
 proc keepInfo(path: string, id: int, info: ModuleInfo) =
   ## The module's id and what its page says, into its .m2c; a field there
@@ -306,10 +333,10 @@ proc keepInfo(path: string, id: int, info: ModuleInfo) =
   tags[IdField] = @[$id]
   if info.uploaded.len > 0: tags[UploadedField] = @[info.uploaded]
   if info.title.len > 0: put("TITLE", @[info.title])
-  put("ARTIST", info.artists)
+  let own = ownTags(path, info)
+  put("ARTIST", own.artists)
   if info.genre.len > 0: put("GENRE", @[info.genre])
-  let date = dateOf(path, info)
-  if date.len > 0: put("DATE", @[date])
+  if own.date.len > 0: put("DATE", @[own.date])
   discard writeSide(path, tags, side.cleared)
   known[path] = id
 
@@ -357,7 +384,7 @@ proc moveKept(path, dir: string): string =
 
 proc refreshInfo*(path: string, id: int, info: ModuleInfo, move: bool): tuple[path, error: string] =
   ## Refresh Tags from ModArchive: what the module's page says goes over
-  ## its .m2c's title, artists, genre, day uploaded and Date (dateOf), a
+  ## its .m2c's title, artists, genre, day uploaded and Date (ownTags), a
   ## field the page has none for staying as it is; the rest (ReplayGain...)
   ## stays. With `move`, a kept song whose year changed moves to its folder
   ## (moveKept). Its path then, and "" or why its .m2c couldn't be written.
@@ -371,10 +398,10 @@ proc refreshInfo*(path: string, id: int, info: ModuleInfo, move: bool): tuple[pa
   tags[IdField] = @[$id]
   put(UploadedField, (if info.uploaded.len > 0: @[info.uploaded] else: @[]))
   put("TITLE", (if info.title.len > 0: @[info.title] else: @[]))
-  put("ARTIST", info.artists)
+  let own = ownTags(path, info)
+  put("ARTIST", own.artists)
   put("GENRE", (if info.genre.len > 0: @[info.genre] else: @[]))
-  let date = dateOf(path, info)
-  put("DATE", (if date.len > 0: @[date] else: @[]))
+  put("DATE", (if own.date.len > 0: @[own.date] else: @[]))
   result.path = path
   result.error = writeSide(path, tags, cleared)
   known[path] = id
@@ -384,8 +411,73 @@ proc refreshInfo*(path: string, id: int, info: ModuleInfo, move: bool): tuple[pa
     result.path = moveKept(path, cacheRoot() / yearOf(path))
     if result.path != path: dropEmpty(dir)
 
-proc forget*(path: string) =
-  ## A module kept goes, its .m2c with it.
+# --- the blacklist -----------------------------------------------------------------
+# Remove and remember: the songs deleted while it's on are written in a text
+# file of the config folder, one line each (the module's id first, its title
+# and file name after it, as a note), never picked at random again. The user
+# may edit it (See blacklist): it's read again whenever it changes.
+
+const BlacklistHeader = """
+# ModArchive Music's blacklist: songs deleted with Remove and remember on.
+# They're never picked at random again (a link to one still plays it).
+# One song a line: the module's id first, the rest is only a note.
+# Delete a line to let that song come again.
+"""
+
+var blacklistIds: HashSet[int]
+var blacklistTime: Time  ## the file's when last read
+
+proc blacklistPath*(): string =
+  getConfigDir() / "majestic-media-player" / "modarchive-blacklist.txt"
+
+proc readBlacklist() =
+  let path = blacklistPath()
+  let t = try: getLastModificationTime(path) except OSError: Time()
+  if t == blacklistTime: return
+  blacklistTime = t
+  blacklistIds.clear()
+  if t == Time(): return
+  try:
+    for line in lines(path):
+      let s = line.strip
+      var n = 0
+      while n < s.len and s[n] in Digits: inc n
+      if n in 1 .. 9: blacklistIds.incl parseInt(s[0 ..< n])
+  except IOError: discard
+
+proc blacklisted*(id: int): bool =
+  readBlacklist()
+  id in blacklistIds
+
+proc ensureBlacklist*(): string =
+  ## The blacklist's path, the file made (its header alone) should it not be there.
+  result = blacklistPath()
+  if not fileExists(result):
+    try:
+      createDir(result.parentDir)
+      writeFile(result, BlacklistHeader)
+    except IOError, OSError: discard
+
+proc addToBlacklist(id: int, note: string) =
+  if id <= 0 or blacklisted(id): return
+  let path = ensureBlacklist()
+  try:
+    let f = open(path, fmAppend)
+    defer: f.close()
+    f.writeLine($id & (if note.len > 0: "  " & note else: ""))
+  except IOError: return
+  blacklistIds.incl id
+
+proc forget*(path: string, remember = false) =
+  ## A module kept goes, its .m2c with it. With `remember` (Remove and
+  ## remember), it goes in the blacklist once it's gone.
+  var id = 0
+  var note = ""
+  if remember:
+    id = moduleIdOf(path)
+    let title = readSide(path).tags.getOrDefault("TITLE")
+    note = (if title.len > 0 and title[0].len > 0: title[0] & " " else: "") &
+      "(" & path.extractFilename & ")"
   known.del path
   discard tryRemoveFile(path)
   discard tryRemoveFile(path.sidePath)
@@ -394,6 +486,7 @@ proc forget*(path: string) =
     if dirExists(side) and toSeq(walkDir(side)).len == 0: removeDir(side)
   except OSError: discard
   dropEmpty(path.parentDir)
+  if remember and not fileExists(path): addToBlacklist(id, note)
 
 # --- fetching ------------------------------------------------------------------
 
@@ -413,7 +506,7 @@ proc curl(j: FetchJob, url, dest: string) =
 
 proc fetchRandom*(): FetchJob =
   ## Finds a random module and downloads it (poll).
-  result = FetchJob(stage: stPage,
+  result = FetchJob(stage: stPage, random: true,
     page: aheadRoot() / "random-" & $getCurrentProcessId() & ".html")
   result.curl(RandomPage, result.page)
 
@@ -500,6 +593,14 @@ proc poll*(j: FetchJob): bool =
       if m.id == 0:
         j.finish("modarchive.org's random page named no module")
         return true
+      if j.random and blacklisted(m.id):
+        # On the blacklist (Remove and remember): another random one.
+        inc j.skipped
+        if j.skipped >= BlacklistTries:
+          j.finish(&"the random page gave {BlacklistTries} blacklisted songs in a row")
+          return true
+        j.curl(RandomPage, j.page)
+        return false  # a curl that couldn't run: reported on the next poll
       j.module = m
       # Played before, or fetched ahead before: where it's kept.
       let kept = keptAt(m.id)

@@ -113,6 +113,9 @@ type
     fontHi: int                 ## the list's highlighted row, -1 when none
     fontTop: int                ## its first visible row
     fontAt: Rect                ## the Font field and its arrow, where the list hangs
+    groupOpen: bool             ## Playlists: the Grouping pattern's list of kept patterns is showing
+    groupHi: int                ## its highlighted row
+    groupAt: Rect               ## the field and its arrow, where the list hangs
     find*: string               ## the search bar above both columns; "" when not searching
     libSel*: int                ## Libraries: the library selected
     libItem*: int               ## its folder or file selected, -1 when none
@@ -173,6 +176,7 @@ proc opened*(d: OptionsDialog, ui: Ui) =
   d.confirmClear = false
   d.picker = ""
   d.fontOpen = false
+  d.groupOpen = false
   d.find = ""
   ui.navId = "o-tree"
   ui.navVisible = false
@@ -189,6 +193,7 @@ proc selectPage*(d: OptionsDialog, ui: Ui, p: OptionsPage) =
   d.capAfter = -1
   d.confirmClear = false
   d.fontOpen = false
+  d.groupOpen = false
   ui.focusId = ""
   d.expanded.incl p.parentOf
 
@@ -224,7 +229,8 @@ proc pageChanged(p: OptionsPage, c, before: Config): bool =
   of opInterface: differs(osdScale) or differs(osdScaleByWindow) or differs(osdTimestamp) or
     differs(showFrames) or differs(showMillis) or differs(showRemaining) or
     differs(titleFullPath) or differs(titleUseMediaTitle) or differs(uiScale)
-  of opPlaylists: differs(rememberPlaylist) or differs(playlistGroups) or differs(playlistGroupPattern)
+  of opPlaylists: differs(rememberPlaylist) or differs(playlistGroups) or differs(playlistGroupPattern) or
+    differs(playlistGroupPatterns)
   of opFormats: differs(assocShowAll) or differs(assocBuiltInOnly)  # associations apply at once
   of opPaths: differs(mkvpropedit) or differs(openDir) or differs(screenshotDir) or
     differs(screenshotNoAsk) or differs(ytdlp)
@@ -549,14 +555,127 @@ proc interfacePage(ui: Ui, c: var Config, p: var Pane) =
   ui.radioRow(p, "o-tpath", "Display full path", c.titleFullPath, true)
   ui.checkRow(p, "o-ttitle", "Replace file name with title", c.titleUseMediaTitle)
 
-proc playlistsPage(ui: Ui, c: var Config, p: var Pane) =
+const
+  GroupFocus = "o-plgroup"
+  GroupRows = 8                 ## kept patterns the list shows at once
+  GroupRowH = 26'f32
+
+proc groupListRect(d: OptionsDialog, ui: Ui, n: int): Rect =
+  ## Below the field, or above it when the window ends first.
+  let h = max(1, min(n, GroupRows)).float32 * GroupRowH + 2
+  let a = d.groupAt
+  let y = if a.y + a.h + 2 + h <= ui.size.y - 4: a.y + a.h + 2 else: max(4'f32, a.y - 2 - h)
+  rect(a.x, y, a.w, h)
+
+proc openGroups(d: OptionsDialog, ui: Ui, c: Config) =
+  ## Shows the kept patterns, the one in the field highlighted; typing in
+  ## the field, Up / Down, Enter and Esc reach it.
+  d.groupOpen = true
+  d.groupHi = max(0, c.playlistGroupPatterns.find(c.playlistGroupPattern.strip))
+  ui.focusId = GroupFocus
+  ui.focusFresh = true
+  ui.navId = GroupFocus
+
+proc groupInput(d: OptionsDialog, ui: Ui, c: var Config) =
+  ## Before anything else is drawn: the open list takes the mouse over it,
+  ## the arrows, Enter and Esc.
+  if not d.groupOpen: return
+  let w = ui.window
+  let ps = c.playlistGroupPatterns
+  if ps.len == 0:
+    d.groupOpen = false
+    return
+  let n = min(ps.len, GroupRows)
+  let r = d.groupListRect(ui, n)
+  let mouse = ui.mouse
+  if mouse.inside(r):
+    if w.buttonPressed[MouseLeft]:
+      let i = int((mouse.y - r.y - 1) / GroupRowH)
+      if i in 0 ..< n:
+        c.playlistGroupPattern = ps[i]
+        d.groupOpen = false
+    ui.captured = true          # nothing under the list reacts
+  elif w.buttonPressed[MouseLeft] and not mouse.inside(d.groupAt):
+    d.groupOpen = false
+  if w.buttonPressed[KeyDown]: d.groupHi = min(d.groupHi + 1, n - 1)
+  elif w.buttonPressed[KeyUp]: d.groupHi = max(d.groupHi - 1, 0)
+  if w.buttonPressed[KeyEnter] or w.buttonPressed[NumpadEnter]:
+    if d.groupHi in 0 ..< n: c.playlistGroupPattern = ps[d.groupHi]
+    d.groupOpen = false
+  elif w.buttonPressed[KeyEscape]:
+    d.groupOpen = false
+
+proc drawGroups(d: OptionsDialog, ui: Ui, c: Config) =
+  if not d.groupOpen: return
+  let ps = c.playlistGroupPatterns
+  let n = min(ps.len, GroupRows)
+  let r = d.groupListRect(ui, n)
+  ui.sk.pushLayer(PopupsLayer)
+  defer: ui.sk.popLayer()
+  ui.rect(rect(r.x + 3, r.y + 3, r.w, r.h), rgbx(0, 0, 0, 90))  # shadow
+  ui.rect(r, colPopup)
+  ui.border(r, colBorder)
+  ui.sk.pushClipRect(r)
+  defer: ui.sk.popClipRect()
+  let mouse = ui.mouse
+  let cur = c.playlistGroupPattern.strip
+  for i in 0 ..< n:
+    let rr = rect(r.x + 1, r.y + 1 + i.float32 * GroupRowH, r.w - 2, GroupRowH)
+    let hi = i == d.groupHi
+    if hi: ui.rect(rr, colAccent)
+    elif mouse.inside(rr): ui.rect(rr, colHover)
+    let col = if hi: colOnAccent elif ps[i] == cur: colAccent else: colText
+    ui.textIn(ui.ellipsize(ps[i], rr.w - 20), rect(rr.x + 8, rr.y, rr.w - 16, rr.h), col)
+
+proc groupRow(d: OptionsDialog, ui: Ui, p: var Pane, c: var Config) =
+  ## The grouping pattern, typed or picked from the ones kept (OK keeps a
+  ## new one, each of them an item of the playlist header's Groups menu);
+  ## the trash button forgets the one in the field.
+  const label = "Grouping pattern"
+  if not ui.show(p, label, c.playlistGroupPattern): return
+  ui.textIn(label, rect(p.x + 8, p.y, LabelW, 26), colText)
+  let fw = max(120'f32, p.w - LabelW - 8) - 26 - 32
+  let field = rect(p.x + 8 + LabelW, p.y, fw, 26)
+  let arrow = rect(field.x + fw, p.y, 26, 26)
+  let bin = rect(arrow.x + arrow.w + 6, p.y + 1, 26, 24)
+  d.groupAt = rect(field.x, field.y, fw + 26, 26)  # follows the page
+  let has = c.playlistGroupPatterns.len > 0
+  let focused = ui.focusId == GroupFocus
+  discard ui.textField(GroupFocus, field, c.playlistGroupPattern, DefaultGroupPattern)
+  let wasOpen = d.groupOpen
+  if focused and has and not d.groupOpen and ui.window.buttonPressed[KeyDown]:
+    d.openGroups(ui, c)
+  if d.groupOpen and ui.focusId != GroupFocus and
+      not ui.mouse.inside(d.groupListRect(ui, min(c.playlistGroupPatterns.len, GroupRows))):
+    d.groupOpen = false         # Tab or a click left the field
+  let hov = has and ui.hover(arrow)
+  ui.rect(arrow, if hov and ui.down(): colPressed elif hov: colHover else: colPanelRaised)
+  ui.border(arrow, if hov or d.groupOpen: colAccent else: colBorder)
+  ui.icon("expand16", arrow.xy + arrow.wh / 2,
+    if not has: colTextDisabled elif hov: colText else: colTextDim)
+  ui.tip(arrow, if has: "Grouping patterns kept" else: "No grouping patterns kept")
+  if hov and ui.pressed():
+    ui.consumeClick()
+    if wasOpen: d.groupOpen = false
+    else: d.openGroups(ui, c)
+  let at = c.playlistGroupPatterns.find(c.playlistGroupPattern.strip)
+  if ui.iconButton("o-plgroup-del", bin, "trash20", "Remove this grouping pattern",
+      enabled = at >= 0, toggled = true, toggledCol = colError):
+    # The field takes the next one kept (the one before, at the end).
+    c.playlistGroupPatterns.delete at
+    let ps = c.playlistGroupPatterns
+    c.playlistGroupPattern = if ps.len == 0: "" else: ps[min(at, ps.high)]
+    d.groupOpen = false
+  p.y += Row + 4
+
+proc playlistsPage(d: OptionsDialog, ui: Ui, c: var Config, p: var Pane) =
   ui.group(p, "Playlists")
   ui.checkRow(p, "o-rpl", "Remember playlist", c.rememberPlaylist)
   ui.hint(p, "The Default playlist and the file playing. Playlists of your own are always kept.")
   ui.group(p, "Groups")
   ui.checkRow(p, "o-plgroups", "Show groups", c.playlistGroups)
   ui.hint(p, "A header over each run of entries whose grouping pattern reads the same.")
-  ui.textRow(p, "o-plgroup", "Grouping pattern", c.playlistGroupPattern, DefaultGroupPattern)
+  d.groupRow(ui, p, c)
   ui.hint(p, "Fields like %artist%, %album%, %year%, %title%, %directoryname%; functions like $left.")
   ui.hint(p, "[...] is left out when a field in it is missing; elsewhere a missing field reads ?.")
 
@@ -2552,6 +2671,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
   let enter = keys and (w.buttonPressed[KeyEnter] or w.buttonPressed[NumpadEnter])
   d.pickerInput(ui, c)
   d.fontInput(ui, c)
+  d.groupInput(ui, c)
   d.cmdInput(ui, c)
 
   # The search bar spans both columns. Esc in it, or with nothing focused,
@@ -2565,6 +2685,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
     d.findScroll = 0
     d.picker = ""
     d.fontOpen = false
+    d.groupOpen = false
     d.endCmd(ui)
   let searching = d.find.strip.len > 0
 
@@ -2600,7 +2721,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
       case page
       of opPlayer: playerPage(ui, c, p)
       of opInterface: interfacePage(ui, c, p)
-      of opPlaylists: playlistsPage(ui, c, p)
+      of opPlaylists: d.playlistsPage(ui, c, p)
       of opFormats: d.formatsResults(ui, c, p)
       of opPaths: d.pathsPage(ui, c, p)
       of opKeys: d.keysResults(ui, c, p)
@@ -2623,7 +2744,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
     case d.page
     of opPlayer: playerPage(ui, c, p)
     of opInterface: interfacePage(ui, c, p)
-    of opPlaylists: playlistsPage(ui, c, p)
+    of opPlaylists: d.playlistsPage(ui, c, p)
     of opFormats: d.formatsPage(ui, c, p, pageR.y + pageR.h)
     of opPaths: d.pathsPage(ui, c, p)
     of opKeys: d.keysPage(ui, c, p, pageR.y + pageR.h)
@@ -2681,6 +2802,7 @@ proc draw*(d: OptionsDialog, ui: Ui, c: var Config, before: Config, r: Rect): Op
   if result == oaNone and enter and not ui.enterUsed and not clashing: result = oaOk
   d.drawPicker(ui, c)
   d.drawFonts(ui, c)
+  d.drawGroups(ui, c)
   d.drawCmds(ui, c)
   if result != oaNone:
     ui.focusId = ""

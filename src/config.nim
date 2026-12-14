@@ -126,10 +126,12 @@ type
     playlistShowMillis*: bool = false      # the Duration column as HH:MM:SS.mmm
     playlistGroups*: bool = false          # a header over each run of entries whose playlistGroupPattern reads the same
     playlistGroupPattern*: string = DefaultGroupPattern  # foobar2000 title formatting (folderpics.formatTitle)
+    playlistGroupPatterns*: seq[string] = @[DefaultGroupPattern]  # kept for the Grouping pattern's dropdown, each one an item of the playlist header's Groups menu
     showRunLog*: bool = false
     plugins*: Table[string, bool]  # View > Plugins...: on or off by plugin id; not there: its default
     modArcReplayGain*: bool = false  # ModArchive Music: each song's ReplayGain analyzed and applied before it plays
     modArcKeepDefault*: bool = true  # ModArchive Music: off, Play turned on or a modarchive.org link dropped empties the Default playlist first
+    modArcRemember*: bool = false  # ModArchive Music's Remove and remember: its songs deleted go in its blacklist, never picked at random again
     modArcRadio*: bool = false     # ModArchive Music's Play as last turned on or off: on, a song of it
                                    # playing again (Play after a restart) turns it back on
     showSubEditor*: bool = false
@@ -160,6 +162,7 @@ type
     librarySearch*: string = ""
     librarySearchWithin*: bool = false  # its in: tags naming libraries were made within: (once, as in: names folders since)
     libraryAskTrash*: bool = true  # Delete in the Library asks before moving its selected files to the trash
+    libraryCursorFollows*: bool = false  # the Library's selection moves to the file that plays, when it lists it
     showOsd*: bool = true
     frameMode*: FrameMode = fmFit
     aspectOverride*: string = ""   # "" = original, else "4:3", "16:9", ...
@@ -445,6 +448,12 @@ proc screenshotFolder*(c: Config): string =
 
 proc newHook*(c: var Config) =
   c = Config()
+
+proc keepGroupPattern*(c: var Config) =
+  ## The grouping pattern in use joins the ones kept, at their end, unless
+  ## it's there already (or empty: the default then).
+  let p = c.playlistGroupPattern.strip
+  if p.len > 0 and p notin c.playlistGroupPatterns: c.playlistGroupPatterns.add p
 
 proc enumHook*(s: string, v: var FrameMode) =
   ## By name, taking the one older versions wrote for Fit too.

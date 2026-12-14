@@ -20,7 +20,7 @@ import jsony
 import config, mpv, wsaud, m2c, vgm
 
 const
-  IndexVersion = 1
+  IndexVersion = 2
   MaxWalkers = 3          ## walking threads at work at once (not counting stuck ones)
   MaxThreads = 12         ## threads ever started, stuck ones included
   MaxProbers = 3          ## of them, tag readers ever started
@@ -68,7 +68,7 @@ type
     timeouts: int           ## files that timed out while their tags were read
     prior: RootState        ## the state before the walk under way
     cancelled: bool         ## the walk under way was cancelled; its thread hasn't said it stopped
-    rewalk: bool            ## walk it again once the cancelled walk stops
+    rewalk: bool            ## walk it again once the walk under way (or cancelled) stops
 
   EvKind = enum
     evFound, evDone, evLoaded, evProbed, evBeat
@@ -381,6 +381,13 @@ proc loadIndex(path: string) =
     if fileExists(path):
       let j = readFile(path).fromJson(tuple[version: int, files: seq[LibFile]])
       if j.version == IndexVersion: e.loaded = j.files
+      elif j.version == 1:
+        # Saved while the tag readers could take the end of the file read
+        # before for the file's own (probeFile): a file with no length may
+        # have been missed, so it's read again, once (saved as version 2).
+        e.loaded = j.files
+        for f in e.loaded.mitems:
+          if f.probed and f.duration <= 0 and f.width == 0: f.probed = false
   except CatchableError as err:
     stderr.writeLine "library: ignoring unreadable ", path, ": ", err.msg
   post e
@@ -455,6 +462,9 @@ proc probeFile(i: int, h: MpvHandle, path: string): (LibFile, bool) =
       f.readTags(newJObject().overlay(readSide(path)))
       return (f, false)
   discard h.command("loadfile", path, "replace")
+  # The file read before ends in an error of its own once given up on (no
+  # track picked), and that may come only now: only this one's end counts.
+  let entry = h.getInt("playlist/0/id", -1)
   let deadline = epochTime() + ProbeTimeout
   while true:
     let left = deadline - epochTime()
@@ -486,7 +496,8 @@ proc probeFile(i: int, h: MpvHandle, path: string): (LibFile, bool) =
       discard mpv_hook_continue(h, id)
       return (f, false)
     of evEndFile:
-      if cast[ptr MpvEventEndFile](ev.data).reason == efError:
+      let e = cast[ptr MpvEventEndFile](ev.data)
+      if e.reason == efError and (entry < 0 or e.playlistEntryId == entry):
         # mpv can't open it (a MIDI file, here): a .m2c's tags all the same.
         f.readTags(newJObject().overlay(readSide(path)))
         return (f, false)
@@ -624,10 +635,13 @@ proc walkRoot(ix: LibIndex, root: string) =
   ix.enqueue Job(kind: jkWalk, path: root, exts: ix.exts, gen: ix.walkGen, walk: r.walked)
 
 proc walkAgain*(ix: LibIndex, path: string) =
-  ## A listed folder walked again (files were added to it), while the index
-  ## is in use.
+  ## A listed folder walked again (files were added to it or deleted from
+  ## it), while the index is in use. One being walked is walked again once
+  ## that walk ends: it may have passed the change already.
   let n = path.normPath
-  if ix.active and n in ix.roots: ix.walkRoot(n)
+  if not ix.active or n notin ix.roots: return
+  if ix.roots[n].state == rsScanning: ix.roots[n].rewalk = true
+  else: ix.walkRoot(n)
 
 proc rescan*(ix: LibIndex) =
   ## Walks every library path again.
@@ -778,6 +792,9 @@ proc walkDone(ix: LibIndex, e: Event) =
         continue
       inc i
   inc ix.gen
+  if r.rewalk:  # changed while walked (walkAgain)
+    r.rewalk = false
+    ix.walkRoot(e.root)
 
 proc applyLoaded(ix: LibIndex, files: seq[LibFile]) =
   ## The saved index: tags of files still as they were, and the files of

@@ -465,12 +465,14 @@ proc textButton*(ui: Ui, id: string, r: Rect, label: string, primary = false,
     result = true
 
 proc scrollBar*(ui: Ui, id: string, gutter: Rect, maxScroll: float32,
-    scroll: var float32, grab: var (float32, float32), blocked = false) =
+    scroll: var float32, grab: var (float32, float32), blocked = false, mark = -1'f32) =
   ## A plain scroll bar filling gutter, beside a list as high as gutter that
   ## scrolls by up to maxScroll: drag its thumb, or click the track to jump
   ## there. It lights up under the pointer. id: the ui's activeId while
   ## dragged; grab: the pointer's y and scroll when that began; blocked: the
-  ## pointer is on something else there (an edge that resizes).
+  ## pointer is on something else there (an edge that resizes); mark: where
+  ## in the list (0 top, 1 bottom) a line marks the track, over the thumb
+  ## too (the row playing), -1 none.
   let track = rect(gutter.x + 3, gutter.y + 3, gutter.w - 6, gutter.h - 6)
   if track.h <= 0 or maxScroll <= 0: return
   let thumbH = max(28'f32, track.h * gutter.h / (gutter.h + maxScroll)).min(track.h)
@@ -491,6 +493,9 @@ proc scrollBar*(ui: Ui, id: string, gutter: Rect, maxScroll: float32,
   let lit = ui.activeId == id or over
   ui.pill(rect(track.x, ty, track.w, thumbH), if lit: colAccentHover else: colTextDisabled,
     if lit: colAccent else: colTextDisabled)
+  if mark >= 0:
+    let my = floor(track.y + track.h * clamp(mark, 0, 1))
+    ui.rect(rect(track.x - 1, my - 1, track.w + 2, 2), if lit: colWhite else: colAccent)
 
 proc checkbox*(ui: Ui, id: string, pos: Vec2, label: string, value: var bool,
                enabled = true): bool =

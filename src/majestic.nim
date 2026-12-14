@@ -565,6 +565,8 @@ type
     libRowsAt: float          ## when they were last made
     libRowsDrop: int          ## the index's dropGen they were made at (their indices hold until it moves)
     libView: seq[int32]       ## the panel's rows: files (the index's), and folder headers as -(group + 1)
+    libViewGen: int           ## bumped each time libView is made
+    libPlayingRow: tuple[gen: int, path: string, row: int] = (-1, "", -1)  ## the row of the file playing at path (its folder's header when collapsed), -1 none, in the view made at gen
     libGroups: seq[tuple[label, dir: string, count: int]]  ## those folders, with Group by Folder
     libDurSeconds: bool       ## the Duration column in plain seconds: nothing listed lasts over a minute
     libColumnFrom: tuple[index: int, x: float32, moved: bool]  ## the header pressed, while "libcolumn" is active
@@ -585,6 +587,12 @@ type
     libRename: string         ## the library whose name is being typed over in it, "" none
     libRenameText: string
     libReveal: bool           ## scroll the cursor's row into view
+    libCenterCursor: bool     ## the search cleared: the cursor's row (selected) into the middle, its folder opened (libraryPanel)
+    libCursorDrawn: string    ## the cursor's file, when its row was in view last frame
+    libCursorAt: float32      ## and that row's top there, from the list's top
+    libKeepCursor: string     ## that file, the rows made again under it: its row goes back there (libraryPanel)
+    libFollow: string         ## a file began playing: the cursor goes to it if listed (Cursor follows playback)
+    libLocate: string         ## the Library opened while it plays: the cursor goes to it once listed (libLocating)
     libListRect: Rect         ## the file rows, last frame
     libVisible: seq[int]      ## the files in view (the index's), whose tags are read first
     libOverEdge: bool         ## the pointer is on one of its resizing edges
@@ -1057,6 +1065,9 @@ type
     osdLast: string           ## the OSD message last shown, whichever draws it
     osdAt, osdEnds: float     ## when it was shown, and when it goes
     seenState: string         ## playState's text the last time stateOsd looked
+    quietOpen: bool           ## the file opening came on by itself (the one
+                              ## before ended): stateOsd doesn't say it plays
+    quietAt: float            ## when it did
     statusAway: bool          ## the status bar is out of sight (frame)
     osdLayer: OsdLayer        ## draws the OSD over the whole video frame
     osdFlag: bool             ## the OSD layer asked for a redraw
@@ -1392,6 +1403,15 @@ proc osd(a: App, msg: string, secs = 1.5, redraw = true) =
     a.osdLayer.h.commandAsync("show-text", msg, $int(secs * 1000))
   else:
     a.player.osd(msg, secs)
+
+proc osdOff(a: App) =
+  ## Takes the OSD message away.
+  a.osdEnds = now()
+  if a.osdMsg.len > 0:
+    a.osdUntil = 0
+    a.dirtyUntil = max(a.dirtyUntil, now() + 0.1)
+  if a.osdApart: a.osdLayer.h.commandAsync("show-text", "", "1")
+  elif not a.ownOsd: a.player.osd("", 0.001)
 
 proc fileTitle(path: string): string =
   ## The file's name, a cue track's title, or a game audio file's song's.
@@ -2714,7 +2734,7 @@ proc duplicateTab(a: App, i: int) =
   var t = newTab(a.tabNames.uniqueName(a.tabs[i].name))
   t.entries = a.tabEntries(i)
   (t.columns, t.columnWidths, t.columnOrder) = (a.tabs[i].columns, a.tabs[i].columnWidths, a.tabs[i].columnOrder)
-  (t.ownGroups, t.groups) = (a.tabs[i].ownGroups, a.tabs[i].groups)
+  (t.ownGroups, t.groups, t.groupPattern) = (a.tabs[i].ownGroups, a.tabs[i].groups, a.tabs[i].groupPattern)
   a.showTab(a.insertTab(t, i + 1))
 
 proc ownColumns(a: App): bool =
@@ -2748,6 +2768,15 @@ proc ownGroups(a: App): bool =
 proc plShowGroups(a: App): bool =
   ## Whether the shown playlist has its entries under group headers.
   if a.ownGroups: a.tabs[a.tabView].groups else: a.cfg.playlistGroups
+
+proc plGroupPatternInUse(a: App): string =
+  ## The shown playlist's grouping pattern: its own when it overrides groups
+  ## (playlists saved before they had one take the shared one), else the
+  ## shared one; empty, the default.
+  result = if a.ownGroups and a.tabs[a.tabView].groupPattern.strip.len > 0:
+             a.tabs[a.tabView].groupPattern.strip
+           else: a.cfg.playlistGroupPattern.strip
+  if result.len == 0: result = DefaultGroupPattern
 
 proc stepTab(a: App, step: int) =
   ## Ctrl+Tab / Ctrl+Shift+Tab: the next or previous playlist, round the end.
@@ -2935,6 +2964,7 @@ proc playIndex(a: App, i: int, start = -1.0) =
     a.selectOnly(i)
     a.plFollow = true
   let path = a.playlist[i]
+  if a.cfg.libraryCursorFollows: a.libFollow = path
   if not a.cfg.rememberTransform: a.xf = VideoTransform()
   a.resumedAt =
     if start >= 0: start
@@ -3029,8 +3059,16 @@ proc expandPaths(paths: seq[string]): seq[string] =
     elif fileExists(p) or p.cueEntryExists or vgm.entryExists(p): files.add p
   withSubsongs(withCueTracks(files))
 
+proc pluginsTakeLinks(a: App, links: seq[string]): seq[string]
+
 proc openPaths(a: App, paths: seq[string]): bool {.discardable.} =
+  ## Opens into the Default playlist and plays. Links a plugin acts on are
+  ## its (ModArchive Music's modarchive.org links), opening nothing here:
+  ## false, as for nothing playable.
   if a.editLocked: return
+  let had = paths.len
+  let paths = a.pluginsTakeLinks(paths)
+  if paths.len == 0 and had > 0: return
   # A cue track (from Open Recent) opens its album, playing from that track.
   let track = if paths.len == 1 and paths[0].isCueEntry: paths[0] else: ""
   let tracks = if track.len > 0: track.cueTrack.sheet.entries else: @[]
@@ -3067,7 +3105,7 @@ proc openFromOutside(a: App, launches: seq[seq[string]]) =
         a.outsideFiles.setLen 0
         continue
     else:
-      let files = expandPaths(paths).filterIt(it notin a.playlist)
+      let files = expandPaths(a.pluginsTakeLinks(paths)).filterIt(it notin a.playlist)
       if files.len > 0:
         let playing = if a.plIndex in 0 ..< a.playlist.len: a.playlist[a.plIndex] else: ""
         a.playlist = a.playlist & files
@@ -3836,6 +3874,9 @@ proc addToPlaylist(a: App, paths: seq[string], at = -1) =
   ## Inserts at `at` (appends when out of range) without touching playback;
   ## starts playing them when nothing is open.
   if a.editLocked: return
+  let had = paths.len
+  let paths = a.pluginsTakeLinks(paths)  # as openPaths
+  if paths.len == 0 and had > 0: return
   let files = expandPaths(paths)
   if files.len == 0:
     a.osd("Nothing playable found")
@@ -4813,15 +4854,38 @@ proc openSongPages(a: App, paths: seq[string]) =
     inc n
     if n == 10: break
 
+proc modArcRemembers(a: App): bool =
+  ## Remove and remember is on: the plugin's songs deleted go in its blacklist.
+  a.cfg.modArcRemember and a.cfg.pluginOn("modarchive")
+
+proc openBlacklist(a: App) =
+  ## See blacklist: the blacklist in the default text editor (made first,
+  ## its header alone, should it not be there).
+  let path = modarchive.ensureBlacklist()
+  when defined(windows): a.spawn("explorer.exe", path)
+  else: a.spawn("xdg-open", path)
+
+proc askTrash(a: App, sel: seq[string])  # below
+
 proc songPagesItem(a: App, m: MenuNode, paths: seq[string]) =
-  ## The plugin's items about the songs among paths: their pages, and their
-  ## tags read from there again.
+  ## The plugin's submenu about the songs among paths: their pages, their
+  ## tags read from there again, their deletion and the blacklist.
   let songs = paths.filterIt(modarchive.moduleIdOf(it) > 0)
   if songs.len == 0: return
-  m.item("Open Song in Browser" & (if songs.len > 1: &" ({min(songs.len, 10)} songs)" else: ""),
+  let many = if songs.len > 1: &" ({songs.len} songs)" else: ""
+  let s = m.sub("ModArchive plugin")
+  s.item("Open Song in Browser" & (if songs.len > 1: &" ({min(songs.len, 10)} songs)" else: ""),
     action = proc () = a.openSongPages(songs))
-  m.item("Refresh Tags from ModArchive" & (if songs.len > 1: &" ({songs.len} songs)" else: ""),
-    action = proc () = a.modArcRefresh(songs))
+  s.item("Refresh Tags from ModArchive" & many, action = proc () = a.modArcRefresh(songs))
+  s.sep()
+  s.item("Delete file" & many, enabled = not a.playlistLocked, action = proc () = a.askTrash(songs))
+  # Songs deleted go in the blacklist, never picked at random again.
+  s.check("Remove and remember", checked = a.cfg.modArcRemember, action = proc () =
+    a.cfg.modArcRemember = not a.cfg.modArcRemember
+    a.cfg.save()
+    a.osd("ModArchive: " & (if a.cfg.modArcRemember: "songs deleted go in the blacklist"
+      else: "songs deleted aren't remembered")))
+  s.item("See blacklist", action = proc () = a.openBlacklist())
 
 proc modArcSetLibrary(a: App, on: bool) =
   ## Keep Played Songs in a Library: the ModArchive library made, listing
@@ -4963,6 +5027,11 @@ proc runAfterPlayback(a: App) =
   of apExit: a.window.closeRequested = true
   else: a.runPowerAction()
 
+proc openedQuietly(a: App) =
+  ## What opens now follows the end of the file before, by itself: the OSD
+  ## doesn't say it plays (stateOsd).
+  (a.quietOpen, a.quietAt) = (true, now())
+
 proc afterEof(a: App) =
   ## The file ended: the queue's next, else the playing playlist's. Stop
   ## after current stops there instead; Pause after current has what comes
@@ -4981,6 +5050,8 @@ proc afterEof(a: App) =
     a.seekTo(0)
     a.osd("Paused after current")
     return
+  defer:
+    if a.player.opening: a.openedQuietly()
   defer:
     if hold and a.player.opening:  # something comes next: it opens paused
       a.pauseOnLoad = true
@@ -5105,6 +5176,7 @@ proc adoptGapless(a: App) =
     a.positions.save()
   a.adopting = true
   defer: a.adopting = false
+  a.openedQuietly()
   if t.path == p.path and t.folder:
     a.playFolderFile(t.path)
     return
@@ -8959,6 +9031,7 @@ proc closeOptions(a: App, ok: bool) =
   if a.typesWin != nil and a.typesWin.visible: a.closeTypes(false)
   if a.optMenus != nil: a.optMenus.close()
   if ok:
+    a.cfg.keepGroupPattern()  # a new grouping pattern joins the Groups menu
     a.cfg.save(ownKeys = a.cfg.keys != a.cfgBefore.keys or
       a.cfg.addedKeys != a.cfgBefore.addedKeys)
     a.rendererChanged(a.cfgBefore.renderMode)
@@ -11612,7 +11685,15 @@ proc setLibraryShown(a: App, shown: bool, resize = true) =
   ## resize false: the window keeps its size either way.
   if a.cfg.showLibrary == shown: return
   a.cfg.showLibrary = shown
-  if shown: a.library.activate()
+  a.libLocate = ""
+  a.libFollow = ""  # one set while hidden: libLocate finds what plays
+  if shown:
+    a.library.activate()
+    # A ModArchive Music song playing (any file, with Cursor follows
+    # playback): the cursor on it from the start, once the Library lists it.
+    let p = if a.player.loaded: a.player.path else: ""
+    if p.len > 0 and (a.cfg.libraryCursorFollows or modarchive.moduleIdOf(p) > 0):
+      a.libLocate = p
   else:
     a.libFocused = false
     a.libArrows = false
@@ -11748,11 +11829,20 @@ proc libFolds(a: App): var seq[string] =
   if a.libSearchOn: return a.libSearchFolds
   return a.cfg.libraryCollapsed
 
+proc libKeepShownSel(a: App) =
+  ## The selection keeps the files listed (not in collapsed folders).
+  if a.libSel.len == 0: return
+  let ix = a.library
+  var keep = initHashSet[string]()
+  for id in a.libView:
+    if id >= 0 and ix.files[id].path in a.libSel: keep.incl ix.files[id].path
+  a.libSel = keep
+
 proc buildLibraryView(a: App) =
   ## The rows to draw: the files, under a header per folder when grouped, a
   ## collapsed folder showing its header alone. The selection keeps the files
   ## still shown.
-  let ix = a.library
+  inc a.libViewGen
   if a.libGroups.len > 0:
     let collapsed = a.libFolds.toHashSet
     a.libView = newSeqOfCap[int32](a.libRows.len + a.libGroups.len)
@@ -11764,11 +11854,7 @@ proc buildLibraryView(a: App) =
         a.libView.add a.libRows[k ..< k + grp.count]
       k += grp.count
   else: a.libView = a.libRows
-  if a.libSel.len > 0:
-    var keep = initHashSet[string]()
-    for id in a.libView:
-      if id >= 0 and ix.files[id].path in a.libSel: keep.incl ix.files[id].path
-    a.libSel = keep
+  a.libKeepShownSel()
 
 proc libGroupCollapsed(a: App, label: string): bool = label in a.libFolds
 
@@ -11897,6 +11983,53 @@ proc libSearchIsLibraryOnly(a: App): bool =
   const Trim = Whitespace + {','}
   a.cfg.librarySearch.strip(chars = Trim) == a.libScopeOnly.strip(chars = Trim)
 
+proc libRowOpened(a: App, path: string): int =
+  ## The row of the file at path, its folder opened if it's listed in a
+  ## collapsed one; -1 when it isn't listed.
+  let ix = a.library
+  let id = ix.find(path)
+  if id < 0: return -1
+  proc rowOf(a: App): int =
+    for row, v in a.libView:
+      if v == id: return row
+    -1
+  result = a.rowOf
+  if result < 0 and a.libGroups.len > 0:
+    let k = a.libRows.find(int32(id))
+    if k >= 0:
+      var first = 0
+      for grp in a.libGroups:
+        if k < first + grp.count:
+          let at = a.libFolds.find(grp.label)
+          if at >= 0:
+            a.libFolds.delete(at)
+            a.buildLibraryView()
+            if not a.libSearchOn: a.cfg.save()
+            result = a.rowOf
+          break
+        first += grp.count
+
+proc libScrollMiddle(a: App, row: int, list: Rect, rowH: float32) =
+  ## The list scrolled to put row in its middle (clamped to its end by the panel).
+  # Grouped, the folder's header sticks to the top: the middle of the rest.
+  let mid = if a.libGroups.len > 0: (list.h + rowH) / 2 else: list.h / 2
+  a.libScroll = max(0'f32, row.float32 * rowH + rowH / 2 - mid)
+
+proc refreshLibraryRows(a: App, force = false)
+
+proc libRevealSelection(a: App) =
+  ## The search cleared: the list made for what's left at once, the folder
+  ## of the file selected last (the cursor) opened if saved collapsed, and
+  ## that file put in the middle of the list (libraryPanel), still selected
+  ## with the others shown.
+  if a.libCursor.len == 0 or a.libCursor notin a.libSel: return
+  let sel = a.libSel
+  a.refreshLibraryRows()  # drops the selected files in collapsed folders
+  if a.libRowOpened(a.libCursor) < 0: return
+  a.libSel = sel
+  a.libKeepShownSel()
+  a.libCenterCursor = true
+
 proc clearLibrarySearch(a: App) =
   ## Clears the Library's search a step at a time (Escape, the clear
   ## button): to the within: (and in:) tag of the library (and folder)
@@ -11907,6 +12040,7 @@ proc clearLibrarySearch(a: App) =
   a.libSuggestOff = true  # not straight back after the scope tags' comma
   a.libSuggest = 0
   a.libScroll = 0
+  a.libRevealSelection()
   a.cfg.save()
   a.dirtyUntil = max(a.dirtyUntil, now() + 0.1)
 
@@ -11977,10 +12111,24 @@ proc refreshLibraryRows(a: App, force = false) =
   let settled = a.cfg.librarySearch & "\n" & base
   let moving = &"{ix.gen}/{ix.metaGen}"
   let now = now()
-  let wait = if a.player.loaded and not a.player.stopped: 1.5 else: 0.4
+  # An empty list takes the first files found at once; the file to locate
+  # (the Library just opened) or to follow (not listed yet) is looked for
+  # often.
+  let wait =
+    if a.libRows.len == 0: 0.0
+    elif a.libLocate.len > 0 or a.libFollow.len > 0: 0.1
+    elif a.player.loaded and not a.player.stopped: 1.5
+    else: 0.4
   if not force and settled == a.libRowsKey and
      (moving == a.libRowsMoving or now - a.libRowsAt < wait):
     return
+  # Made again by files and tags coming in or files leaving, not by the
+  # user's search, sorting or library picked: the cursor's row, when in
+  # view, stays where it is on screen, not carried off by the sorting (a
+  # file followed as it plays getting its tags).
+  if a.libCursorDrawn.len > 0 and a.libCursorDrawn == a.libCursor and
+     (settled == a.libRowsKey or ix.dropGen != a.libRowsDrop):
+    a.libKeepCursor = a.libCursor
   a.libRowsKey = settled
   a.libRowsMoving = moving
   a.libRowsAt = now
@@ -12440,7 +12588,7 @@ proc trashTick(a: App) =
     var error = ""
     if outright:
       for x in these:
-        modarchive.forget(x.path)
+        modarchive.forget(x.path, remember = a.modArcRemembers)
         if fileExists(x.path): left.add x.path else: gone.add x.path
     else:
       let j = trash.trashFiles(these.mapIt(it.path))
@@ -12473,10 +12621,9 @@ proc trashLibrary(a: App, files: seq[string]) =
     a.trashWait.add (f, modarchive.moduleIdOf(f) > 0, at, 0)
   a.trashTick()
 
-proc libAskTrash(a: App) =
-  ## Delete in the Library: its selected files go to the trash, asked first
-  ## (unless Don't ask me again was ticked).
-  let sel = a.libSelectedPaths
+proc askTrash(a: App, sel: seq[string]) =
+  ## Delete in the Library (or ModArchive plugin > Delete file): the files
+  ## go to the trash, asked first (unless Don't ask me again was ticked).
   let files = sel.filterIt(it.trashable)
   if files.len == 0:
     if sel.len > 0: a.osd("Nothing to delete: a sheet's track or a bank's song isn't a file of its own", 3)
@@ -12502,12 +12649,19 @@ proc libAskTrash(a: App) =
       elif cached == files.len: "ModArchive Music downloaded them: they're deleted for good."
       else: countLabel(cached, "song") & " of them, downloaded by ModArchive Music, " &
         (if cached == 1: "is" else: "are") & " deleted for good.")
+    if a.modArcRemembers:
+      text.add " " & (if cached == 1: "Remove and remember puts it in the blacklist: it's never picked at random again."
+        else: "Remove and remember puts them in the blacklist: they're never picked at random again.")
   text.add "\n\n" & (if one: "Its entries leave every playlist." else: "Their entries leave every playlist.")
   a.showConfirm("Delete Files", text,
     if one: "Delete this file?" else: "Delete these " & $files.len & " files?", go,
     dontAsk = proc () =
       a.cfg.libraryAskTrash = false
       a.cfg.save())
+
+proc libAskTrash(a: App) =
+  ## Delete in the Library: its selected files.
+  a.askTrash(a.libSelectedPaths)
 
 proc libraryMenu(a: App): MenuNode =
   ## The Library panel's right-click menus: a library's, the blank space
@@ -12594,6 +12748,10 @@ proc libraryMenu(a: App): MenuNode =
     if a.libGroups.len > 0:
       m.sep()
       a.libGroupItems(m)
+    m.sep()
+    m.check("Cursor follows playback", checked = a.cfg.libraryCursorFollows, action = proc () =
+      a.cfg.libraryCursorFollows = not a.cfg.libraryCursorFollows
+      a.cfg.save())
   of lcHeader:
     # As the playlist's column headers: the columns shown, their widths, and
     # the files grouped by folder.
@@ -12853,10 +13011,13 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
   view.check("Status", k(kaStatus), cfg.showStatus, action = proc () =
     a.cfg.showStatus = not a.cfg.showStatus
     a.resizeKeepingVideo(ivec2(0, int32(if a.cfg.showStatus: StatusHeight else: -StatusHeight))))
+  # Opened, the panel takes the keyboard (its arrows, Enter, type-ahead).
   view.check("Playlist", k(kaPlaylist), cfg.showPlaylist, action = proc () =
-    a.setPlaylistShown(not a.cfg.showPlaylist))
+    a.setPlaylistShown(not a.cfg.showPlaylist)
+    if a.cfg.showPlaylist and not a.playlistLocked: a.focusPanel(psEntries))
   view.check("Library", k(kaLibrary), cfg.showLibrary, action = proc () =
-    a.setLibraryShown(not a.cfg.showLibrary))
+    a.setLibraryShown(not a.cfg.showLibrary)
+    if a.cfg.showLibrary: a.focusPanel(psFiles))
   view.check("Subtitle Editor", k(kaSubEditor), cfg.showSubEditor, action = proc () =
     a.setSubEditorShown(not a.cfg.showSubEditor))
   view.check("Run Log", k(kaRunLog), cfg.showRunLog, action = proc () =
@@ -13693,7 +13854,25 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
       else:
         a.cfg.playlistGroups = not a.cfg.playlistGroups
         a.cfg.save())
-    cols.item("Grouping pattern...", action = proc () =
+    # The grouping patterns kept in Options > Player > Playlists (and the one
+    # in use, when it isn't kept); picking one shows the groups too. With
+    # groups overridden, both are this playlist's own.
+    let gm = cols.sub("Groups")
+    let current = a.plGroupPatternInUse
+    var patterns = a.cfg.playlistGroupPatterns
+    if current notin patterns: patterns.insert(current, 0)
+    let pickPattern = proc (pattern: string) =
+      a.plReveal = true
+      if a.ownGroups:
+        (a.tabs[a.tabView].groupPattern, a.tabs[a.tabView].groups) = (pattern, true)
+        a.savePlaylistStore()
+      else:
+        (a.cfg.playlistGroupPattern, a.cfg.playlistGroups) = (pattern, true)
+        a.cfg.save()
+    for pattern in patterns:
+      gm.radio(pattern, checked = pattern == current, action = bindAct(pickPattern, pattern))
+    gm.sep()
+    gm.item("Grouping patterns...", action = proc () =
       a.showOverlay(ovOptions)
       a.optionsDlg.selectPage(a.optUi, opPlaylists)
       a.optUi.focusId = "o-plgroup"
@@ -13709,13 +13888,14 @@ proc buildMenu(a: App): tuple[bar, context: MenuNode] =
         if own: (t.columns, t.columnWidths, t.columnOrder) = (newSeq[PlaylistField](), initTable[string, float](), newSeq[PlaylistField]())
         else: (t.columns, t.columnWidths, t.columnOrder) = (a.cfg.playlistColumns, a.cfg.playlistColumnWidths, a.cfg.playlistColumnOrder)
         a.savePlaylistStore())
-    # Its own Show groups, starting as the shared one is; unchecked, the
-    # shared one again. The grouping pattern stays the shared one.
+    # Its own Show groups and grouping pattern, starting as the shared ones
+    # are; unchecked, the shared ones again.
     let ownG = a.ownGroups
     cols.check("Override groups for this playlist", checked = ownG,
       enabled = a.tabView in 0 ..< a.tabs.len, action = proc () =
         let t = addr a.tabs[a.tabView]
         (t.ownGroups, t.groups) = (not ownG, if ownG: false else: a.cfg.playlistGroups)
+        t.groupPattern = if ownG: "" else: a.cfg.playlistGroupPattern.strip
         a.plReveal = true
         a.savePlaylistStore())
     (root, cols)
@@ -17178,8 +17358,18 @@ proc stateOsd(a: App) =
                      else: a.playState
   let prev = a.seenState
   a.seenState = s
-  if not a.statusAway: return
   let t = now()
+  if a.quietOpen:
+    # The next file, on from the end of the one before: its wait is said
+    # only when it's a long one (a link), and that it plays not at all.
+    if waiting:
+      if t - a.quietAt < 1: return
+    else:
+      a.quietOpen = false
+      if s == "Playing":
+        if t < a.osdEnds and a.osdLast == prev and prev != s: a.osdOff()
+        return
+  if not a.statusAway: return
   if s != prev:
     if prev.len == 0 and not waiting: return  # just started, with nothing to open
     # A message shown with the change (Paused, Playing in reverse, Stopped
@@ -17666,8 +17856,7 @@ proc buildPlaylistView(a: App) =
   a.plLineOf.setLen 0
   a.plGroups.setLen 0
   if not a.plShowGroups or a.playlist.len == 0: return
-  let pattern = if a.cfg.playlistGroupPattern.strip.len > 0: a.cfg.playlistGroupPattern
-                else: DefaultGroupPattern
+  let pattern = a.plGroupPatternInUse
   if pattern != a.plGroupPattern:
     a.plGroupLabels.clear()
     a.plGroupPattern = pattern
@@ -17785,9 +17974,9 @@ proc playlistGroupRow(a: App, row: Rect, g: int, hov: bool) =
     a.playIndex(grp.first)
 
 proc plainBar(a: App, id: string, gutter: Rect, maxScroll: float32,
-    scroll: var float32, grab: var (float32, float32), blocked = false) =
+    scroll: var float32, grab: var (float32, float32), blocked = false, mark = -1'f32) =
   ## ui.scrollBar in the main window.
-  a.ui.scrollBar(id, gutter, maxScroll, scroll, grab, blocked)
+  a.ui.scrollBar(id, gutter, maxScroll, scroll, grab, blocked, mark)
 
 proc playlistBar(a: App, gutter: Rect): float32 =
   ## Scroll bar beside the rows: drag the thumb, or click the track to jump
@@ -18898,6 +19087,48 @@ proc libFitColumn(a: App, cells: seq[(Rect, PlaylistField)], i: int, ids: seq[in
   a.cfg.libraryColumnWidths.fitWidths(cells, i, want, panelW)
   a.cfg.save()
 
+proc libPlayingRow(a: App, playing: string): int =
+  ## The row of the file playing (playing: its path, "" none), or of its
+  ## folder's header when that's collapsed; -1 when it isn't listed. Looked
+  ## for again only when the rows are made again or another file plays.
+  if a.libPlayingRow.gen == a.libViewGen and a.libPlayingRow.path == playing:
+    return a.libPlayingRow.row
+  var row = -1
+  let id = if playing.len > 0: a.library.find(playing) else: -1
+  if id >= 0:
+    row = a.libView.find(int32(id))
+    if row < 0 and a.libGroups.len > 0:
+      let k = a.libRows.find(int32(id))
+      if k >= 0:
+        var first = 0
+        for g, grp in a.libGroups:
+          if k < first + grp.count:
+            row = a.libView.find(int32(-(g + 1)))
+            break
+          first += grp.count
+  a.libPlayingRow = (a.libViewGen, playing, row)
+  row
+
+proc libLocating(a: App, list: Rect, rowH: float32) =
+  ## The Library opened while a file plays (libLocate): that file selected
+  ## alone, its folder opened if collapsed, and its row put in the middle of
+  ## the list, as soon as the list holds it: the index read and walked on
+  ## the first opening. Given up once the list is used (a row pressed, a
+  ## scroll), or when it's made from the whole index and lacks the file.
+  if a.libLocate.len == 0: return
+  let ui = a.ui
+  let ix = a.library
+  if ui.activeId in ["libscroll", "librow"] or (ui.hover(list) and ui.scroll() != 0):
+    a.libLocate = ""
+    return
+  let row = a.libRowOpened(a.libLocate)
+  if row >= 0:
+    a.libSelectRow(row)
+    a.libScrollMiddle(row, list, rowH)
+    a.libLocate = ""
+  elif not ix.scanning and a.libRowsMoving == &"{ix.gen}/{ix.metaGen}":
+    a.libLocate = ""  # the index is all there and the list doesn't hold it
+
 proc libraryPanel(a: App, r: Rect, under: bool) =
   ## The libraries on the left (All first), the files of the one picked on
   ## the right, a search above both. under: below the playlist, its top
@@ -18938,6 +19169,7 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
   let header = rect(r.x, r.y, r.w, 30)
   ui.icon("library16", vec2(r.x + 18, header.y + 15), colAccent)
   a.refreshLibraryRows()
+  a.libCursorDrawn = ""  # read by that; the rows drawn below say again
   let titleW = r.w - 32 - 60
   var title = "Library (" & $a.libRows.len & ")"
   if ui.textSize(title).x > titleW: title = "(" & $a.libRows.len & ")"
@@ -19013,6 +19245,9 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
     a.libSuggestOff = false
     a.libSuggest = 0
     a.libScroll = 0
+    # Typed away (only where to look left): as when cleared.
+    if parseQuery(before).filters and not parseQuery(a.cfg.librarySearch).filters:
+      a.libRevealSelection()
   if eeCommitted in ev: a.cfg.save()
   ui.tip(field, "Tags between commas: within:Library, in:Folder (or Folder/Subfolder), exclude:Library, hidden, format:mkv, " &
     "filename contains:x, size biggerthan:1GB, dc:2025-10 (created; dc:>2025, dc:<2026-05), artist:x... " &
@@ -19323,6 +19558,32 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
       elif a.cfg.librarySearch.strip.len > 0: "Nothing found"
       else: "No media found. Right-click a library to edit it"
     ui.textIn(ui.ellipsize(msg, list.w - 16, FontSmall), list, colTextDim, FontSmall, h = CenterAlign)
+  if a.libKeepCursor.len > 0:  # the rows made again: the cursor's goes back where it was in view
+    let row = if a.libKeepCursor == a.libCursor: a.libCursorRow else: -1
+    a.libKeepCursor = ""
+    if row >= 0: a.libScroll = fm.rowY(row, rowH) - a.libCursorAt
+  a.libLocating(list, rowH)
+  if a.libCenterCursor:
+    a.libCenterCursor = false
+    let row = a.libRowOpened(a.libCursor)
+    if row >= 0: a.libScrollMiddle(row, list, rowH)
+  # Cursor follows playback: the file that began playing, if listed (not in
+  # a collapsed folder, nor while rows are dragged or the list scrolled by
+  # its bar), selected alone and brought into view as the playlist's are.
+  # Not listed yet (a ModArchive Music song just put in its folder, being
+  # walked), it's looked for until the list is made from the whole index;
+  # given up once the list is used.
+  var following = false
+  if a.libFollow.len > 0:
+    let used = ui.activeId in ["libscroll", "librow"] or (ui.hover(list) and ui.scroll() != 0)
+    if not used:
+      for row, id in a.libView:
+        if id >= 0 and ix.files[id].path == a.libFollow:
+          a.libSelectRow(row)
+          following = true
+          break
+    if following or used or (not ix.scanning and a.libRowsMoving == &"{ix.gen}/{ix.metaGen}"):
+      a.libFollow = ""
   if a.libReveal:
     let row = a.libCursorRow
     if row >= 0:
@@ -19330,18 +19591,24 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
       # Grouped, the folder's header sticks to the top: the row goes under it.
       let top = if a.libGroups.len > 0: y - rowH else: y
       a.libScroll = clamp(a.libScroll, y + rowH - list.h, top)
+      # On the last whole row: page on, so that what plays next stays in view.
+      if following and y + rowH * 2 > a.libScroll + list.h:
+        a.libScroll = clamp(a.libScroll + list.h * PlaylistFollowPage, y + rowH - list.h, top)
     a.libReveal = false
   if ui.hover(list) and ui.scroll() != 0:
     a.libScroll += ui.wheelNotches * rowH * PlaylistWheelRows
     ui.scrollConsumed = true
   a.libScroll = clamp(a.libScroll, 0, maxScroll)
+  let playing = if a.player.loaded: a.player.path else: ""
   if barW > 0:
+    # The file playing marked on the track: its row, or its folder's header when collapsed.
+    let pr = a.libPlayingRow(playing)
+    let mark = if pr >= 0: (fm.rowY(pr, rowH) + rowH / 2) / fm.rowY(n, rowH) else: -1'f32
     a.plainBar("libscroll", rect(rows.x + rows.w, list.y, barW, list.h), maxScroll,
-      a.libScroll, a.libThumbFrom)
+      a.libScroll, a.libThumbFrom, mark = mark)
   ui.sk.pushClipRect(rows)
   let first2 = max(0, min(fm.rowAt(a.libScroll, rowH), n - 1))
   var visible: seq[int]
-  let playing = if a.player.loaded: a.player.path else: ""
   var toggle = ""  # the folder header clicked
   var toggled = false
   var toggleDeep = false  # with Shift: its subfolders too
@@ -19480,7 +19747,9 @@ proc libraryPanel(a: App, r: Rect, under: bool) =
     let sel = f.path in a.libSel
     if sel: ui.rect(row, colPressed)
     elif hov: ui.rect(row, colHover)
-    if f.path == a.libCursor: a.libCursorRect = row  # where the context menu key opens its menu
+    if f.path == a.libCursor:
+      a.libCursorRect = row  # where the context menu key opens its menu
+      (a.libCursorDrawn, a.libCursorAt) = (f.path, ry - a.libScroll)
     if a.libArrows and f.path == a.libCursor: ui.border(row, colAccent)  # where Up/Down go from
     let cur = f.path == playing
     if cur: ui.icon("play16", vec2(row.x + 14, row.y + rowH / 2), colAccent)
@@ -22232,6 +22501,7 @@ proc frame(a: App) =
   else:
     a.libListRect = Rect()
     a.libCatRect = Rect()
+    (a.libCursorDrawn, a.libKeepCursor) = ("", "")
     a.libVisible.setLen 0
     a.libOverEdge = false
   if a.cfg.showPlaylist:
@@ -22505,10 +22775,18 @@ proc runScriptStep(a: App, st: ScriptStep) =
   of "posdump":  # the files with a remembered time
     stderr.writeLine "positions ", $toSeq(a.positions.keys).mapIt(it.extractFilename), " forgot=",
       a.forgotPath.extractFilename
-  of "colaction":  # playlist header menu item by label, as clicking it
+  of "colaction":  # playlist header menu item by label ("Groups > label" in a submenu), as clicking it
     a.ctxMenu = cmPlaylistColumns
-    for n in a.buildMenu().context.children:
-      if n.label == arg and n.enabled and n.action != nil: n.action()
+    var node = a.buildMenu().context
+    for name in arg.split(" > "):
+      var found: MenuNode
+      for n in node.children:
+        if n.label == name: found = n
+      node = found
+      if node == nil:
+        stderr.writeLine "menu path not found: ", name
+        break
+    if node != nil and node.enabled and node.action != nil: node.action()
     a.ctxMenu = cmVideo
   of "tabaction":  # the strip's tab menu item by label, as clicking it
     a.ctxTab = -1
@@ -22526,7 +22804,8 @@ proc runScriptStep(a: App, st: ScriptStep) =
     stderr.writeLine "columns ", (if a.ownColumns: "own " else: "shared "), $a.plColumns, " ",
       $a.plColumnWidths, " order=", $columnOrder(a.plColumnOrder, a.plColumns),
       " shared=", $a.cfg.playlistColumns, " ", $a.cfg.playlistColumnWidths,
-      (if a.ownGroups: " owngroups=" else: " groups="), a.plShowGroups, " sharedgroups=", a.cfg.playlistGroups
+      (if a.ownGroups: " owngroups=" else: " groups="), a.plShowGroups, " sharedgroups=", a.cfg.playlistGroups,
+      " pattern=", a.plGroupPatternInUse
   of "sbaction":  # the seek bar menu's item by label (opened by sbctx first)
     a.ctxMenu = cmSeekBar
     let n = a.buildMenu().context
@@ -22614,7 +22893,9 @@ proc runScriptStep(a: App, st: ScriptStep) =
       " entry=", p.path.fileTitle
   of "gkdump": stderr.writeLine a.globalKeys.dump  # the global keys held, and how each fares
   of "plgroupdump":  # the playlist's groups as last drawn: text, first entry, count
-    stderr.writeLine "plgroups ", $a.plGroups, " lines=", $a.plLines, " sel=", $a.plSelection
+    stderr.writeLine "plgroups ", $a.plGroups, " lines=", $a.plLines, " sel=", $a.plSelection,
+      " pattern=", a.cfg.playlistGroupPattern, " patterns=", $a.cfg.playlistGroupPatterns,
+      " shown=", a.plShowGroups
   of "m2cdump":  # tags as the playlist's columns, the Library, the title and media controls have them
     for p in a.playlist:
       let m = a.mediaInfo.getOrDefault(p)
@@ -22650,6 +22931,7 @@ proc runScriptStep(a: App, st: ScriptStep) =
       a.libCursor.extractFilename, " list=", (a.libListRect.x.int, a.libListRect.y.int,
       a.libListRect.w.int, a.libListRect.h.int), " height=", a.cfg.libraryHeight.int
   of "libsearch": a.cfg.librarySearch = arg  # the search's text
+  of "libclear": a.clearLibrarySearch()  # its clear button (Escape in it)
   of "libpick": a.libShow(if arg == "All": "" else: arg)  # the library listed, its within: tag in the search
   of "libnode", "libtoggle", "libtoggledeep":  # Library|folder (folder optional): a tree row clicked, or its arrow (deep: with Shift)
     let bar = arg.find('|')
@@ -22777,7 +23059,8 @@ proc runScriptStep(a: App, st: ScriptStep) =
       a.seChanged()
   of "panelsdump":  # which panel has the keyboard (Tab, Escape), its cursor, the volume
     stderr.writeLine "panels pl=", a.plFocused, "/", a.plArrows, " lib=", a.libFocused, "/",
-      a.libArrows, " plsel=", a.plSelected, " libcur=", a.libCursorRow, " playing=", a.plIndex, " vol=", a.player.volume,
+      a.libArrows, " plsel=", a.plSelected,  " libcur=", a.libCursorRow, " libscroll=", a.libScroll, " libmark=",
+      a.libPlayingRow(if a.player.loaded: a.player.path else: ""), " libsel=", a.libSel.len, " playing=", a.plIndex, " vol=", a.player.volume,
       " side=", a.plSideKeys, " cat=", a.libCatKeys, " tab=", a.tabView, " shown=", a.cfg.libraryShown,
       " libs=", $a.cfg.libraries.mapIt(it.name), " search=", a.cfg.librarySearch, " focus=", a.ui.focusId,
       " sel=", a.ui.selAnchor, "..", a.ui.caret

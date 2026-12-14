@@ -41,7 +41,7 @@ const
     PluginInfo(id: "modarchive", name: "ModArchive Music",
       description: "Plays music modules from modarchive.org at random, one after another, " &
         "in the Default playlist.",
-      adds: "Run > ModArchive Music; Open Song in Browser on the video's and the playlist's menus",
+      adds: "Run > ModArchive Music; a ModArchive plugin submenu on the video's, the playlist's and the Library's menus",
       onByDefault: true),
     PluginInfo(id: "gameaudio", name: "Game Audio",
       description: "Plays game music through vgmstream (ADX, HCA, BRSTM, FSB, Wwise, XMA " &
