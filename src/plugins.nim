@@ -1,16 +1,15 @@
-## Plugins: features of their own that come with the player, each turned on
+## Plugins: libraries of their own (pluginload), each found by its manifest
+## where the player looks (findPlugins, as the player starts) and turned on
 ## or off in View > Plugins... (kept in the config, by id). One turned off
 ## adds nothing: no menu items, nothing running, nothing fetched.
 ##
-## What a plugin does lives with the player (majestic's PluginHooks: its Run
-## submenu, its items on the video's and the playlist's right-click menus,
-## its say over Next and a playlist's end, a call every iteration); here is
-## the list of them and the window turning them on and off.
+## Here is the list of them and the window turning them on and off.
 
 import std/tables
 import silky, vmath, bumpy
 import ui, theme, config, assoc
 from decoders import nil
+from pluginload import discoverPlugins
 
 type
   PluginInfo* = object
@@ -19,6 +18,8 @@ type
     description*: string
     adds*: string         ## where it shows itself
     onByDefault*: bool
+    version*: string      ## its own
+    library*: string      ## the path of its library
 
   PluginsDialog* = ref object
     changed*: int         ## with paToggle: the plugin turned on or off (index into Plugins)
@@ -26,26 +27,21 @@ type
   PluginsAction* = enum
     paNone, paToggle, paClose
 
-const
-  ModArchiveInfo = PluginInfo(id: "modarchive", name: "ModArchive Music",
-      description: "Plays music modules from modarchive.org at random, one after another, " &
-        "in the Default playlist.",
-      adds: "Run > ModArchive Music; a ModArchive plugin submenu on the video's, the playlist's and the Library's menus",
-      onByDefault: true)
-  GameAudioInfo = PluginInfo(id: "gameaudio", name: "Game Audio",
-      description: "Plays game music through vgmstream (ADX, HCA, BRSTM, FSB, Wwise, XMA " &
-        "and hundreds more), looped as games play it.",
-      adds: "Options > Game Audio; game audio files to Open File, folders, the Library and " &
-        "Options > Formats; a playlist entry per song in a bank",
-      onByDefault: true)
-  Plugins* =
-    when defined(mmpTestPlugin):  # the test kits' (plugins/testplug)
-      [ModArchiveInfo, GameAudioInfo, PluginInfo(id: "testplug", name: "Test Plugin",
-        description: "For tests alone: a command keys can be set for.",
-        adds: "Say hello (test plugin) to Options > Keys", onByDefault: true)]
-    else: [ModArchiveInfo, GameAudioInfo]
-  CardH = 128'f32  ## a plugin's card and the gap under it
-  PluginsSize* = ivec2(560, int32(40 + Plugins.len.float32 * CardH + 72))
+const CardH = 128'f32  ## a plugin's card and the gap under it
+
+var Plugins*: seq[PluginInfo]  ## those found (findPlugins), as listed
+
+proc findPlugins*() =
+  ## The plugins there are: a manifest and a library each, where the player
+  ## looks (pluginload.pluginDirs), listed in their manifests' order.
+  Plugins.setLen 0
+  for m in discoverPlugins():
+    Plugins.add PluginInfo(id: m.id, name: m.name, description: m.description, adds: m.adds,
+      onByDefault: m.onByDefault, version: m.version, library: m.library)
+
+proc pluginsSize*(): IVec2 =
+  ## The Plugins window's size: a card per plugin.
+  ivec2(560, int32(40 + max(1, Plugins.len).float32 * CardH + 72))
 
 proc pluginOn*(c: Config, id: string): bool =
   if id in c.plugins: return c.plugins[id]

@@ -4668,13 +4668,9 @@ proc loadPlugins(a: App) =
   ## Every plugin, in Plugins' order (plugins): a library each (pluginload),
   ## where the player looks for plugins.
   for info in Plugins:
-    let path = findPluginLibrary(info.id)
-    if path.len == 0:
-      stderr.writeLine "plugins: ", info.id, " isn't installed (", pluginDirs().join(", "), ")"
-      continue
-    let (p, error) = loadPlugin(path, a.newHost(info.id))
+    let (p, error) = loadPlugin(info.library, a.newHost(info.id))
     if error.len > 0: stderr.writeLine "plugins: ", info.id, " ", error
-    elif p.id != info.id: stderr.writeLine "plugins: ", path, " is ", p.id, ", not ", info.id
+    elif p.id != info.id: stderr.writeLine "plugins: ", info.library, " is ", p.id, ", not ", info.id
     else: a.plugins.add p
   # Their decoders (Game Audio's), on or off with them; their types follow.
   # Their Options pages; their settings as they start (settingsChanged later).
@@ -8926,7 +8922,7 @@ proc applyUiScale(a: App) =
     sk.atlasScale = s
     sk.uploadAtlas()
   for (w, size) in [(a.optWin, OptionsSize), (a.renWin, RenameSize), (a.jmpWin, JumpSize), (a.cmdWin, CommandsSize),
-                    (a.syncWin, SyncSize), (a.plugWin, PluginsSize), (a.ytWin, YtdlpSize), (a.embWin, EmbedSize),
+                    (a.syncWin, SyncSize), (a.plugWin, pluginsSize()), (a.ytWin, YtdlpSize), (a.embWin, EmbedSize),
                     (a.cfmWin, a.cfmSize),
                     (a.tagWin, TagSize),
                     (a.upWin, UpdateSize), (a.eqWin, EqualizerSize), (a.leWin, LoopEditSize)]:
@@ -9273,10 +9269,10 @@ proc showPlugins(a: App) =
   a.menus.close()
   if a.overlay notin {ovNone, ovPlugins}: a.closeDialogs()
   if a.plugWin == nil:
-    (a.plugWin, a.plugSk, a.plugUi) = a.newDialogWindow("Plugins", PluginsSize)
+    (a.plugWin, a.plugSk, a.plugUi) = a.newDialogWindow("Plugins", pluginsSize())
     a.plugDlg = PluginsDialog()
   a.plugUi.focusId = ""
-  a.showDialog(a.plugWin, PluginsSize)
+  a.showDialog(a.plugWin, pluginsSize())
   a.overlay = ovPlugins
 
 proc closePlugins(a: App) =
@@ -23275,7 +23271,9 @@ proc main() =
     cmdDlg: newCmdDialog(), pickDlg: newPickDialog(), tkCorrection: true)
   crashlog.snapshot = proc (): string = a.crashState
   a.cfg = loadConfig()
-  # Game Audio as left (a plugin), before any path is looked at.
+  # The plugins there are (their manifests), then each loaded: before any
+  # path is looked at (Game Audio's types).
+  findPlugins()
   a.loadPlugins()
   # Enable reverse playback starts off, whatever the last session left,
   # unless its Always is on.

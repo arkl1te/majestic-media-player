@@ -464,8 +464,13 @@ Done in sub-steps, each verified against the baseline and committed by the user:
   Found by the suite and fixed: the loader made menu actions and commands as closures in a
   loop, all sharing the loop's id (every item ran the last one's action); one helper proc per
   closure now. The test plugin has two commands since, to catch that.
-- [ ] 2.3 Manifests: the plugin list, names and descriptions from `plugins/<id>/manifest.json`
-  (`plugins.nim`'s `Plugins` constant goes; the test plugin's `-d:mmpTestPlugin` too).
+- [x] **2.3 Manifests** (2026-12-14): `plugins/<id>/manifest.json` (id, name, description, adds,
+  version, api, onByDefault, order, library per OS); `pluginload.discoverPlugins` finds them
+  where the player looks (the first for an id), leaves out one without its library or built
+  for another interface (said on stderr, before any loading); `plugins.Plugins` is what's
+  found, in `order` (ModArchive Music 10, Game Audio 20: the Plugins window as before).
+  `-d:mmpTestPlugin` gone: the test plugin is listed wherever its library and manifest are.
+  `make install` copies the manifests.
 - [ ] 2.4 Safety: hook timing to the Run Log, crash attribution, skip-file / start-off; ASan target.
 - [ ] 2.5 Windows: `LoadLibraryExW`, the plugin folder for its DLLs (vgmstream's codecs), the laptop.
 - [ ] 2.6 Releases: the AppImage and the Windows zip bundle the plugins (CI builds them).

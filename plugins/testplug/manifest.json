@@ -1,0 +1,14 @@
+{
+  "id": "testplug",
+  "name": "Test Plugin",
+  "description": "For tests alone: two commands keys can be set for.",
+  "adds": "Say hello and Say bye (test plugin) to Options > Keys",
+  "version": "0.1.0",
+  "api": "0.1",
+  "onByDefault": true,
+  "order": 90,
+  "library": {
+    "linux": "testplug.so",
+    "windows": "testplug.dll"
+  }
+}

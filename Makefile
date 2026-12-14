@@ -67,6 +67,7 @@ install: $(BIN) plugins
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(BIN)
 	for p in $(PLUGINS); do \
 	  install -Dm644 plugins/$$p/$$p.$(PLUGIN_EXT) $(DESTDIR)$(PLUGINDIR)/$$p/$$p.$(PLUGIN_EXT) || exit 1; \
+	  install -Dm644 plugins/$$p/manifest.json $(DESTDIR)$(PLUGINDIR)/$$p/manifest.json || exit 1; \
 	done
 	install -dm755 $(DESTDIR)$(APPDIR)
 	sed -e 's|^Exec=majestic-media-player|Exec=$(BINDIR)/$(BIN)|' \

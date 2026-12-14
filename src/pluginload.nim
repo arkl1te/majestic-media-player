@@ -6,7 +6,7 @@
 ## Everything here runs on the main thread but the decoder's procs, which
 ## go straight from the library to the decoder registry, untouched.
 
-import std/[dynlib, json, tables, strutils, os]
+import std/[dynlib, json, tables, strutils, os, algorithm]
 import hostapi, mmpabi
 
 type
@@ -143,14 +143,55 @@ proc pluginDirs*(): seq[string] =
   result.add getAppDir() / "plugins"
   result.add getDataDir() / "majestic-media-player" / "plugins"
 
-proc libraryName(id: string): string =
-  when defined(windows): id & ".dll" else: id & ".so"
+type
+  Manifest* = object
+    ## A plugin as its folder's manifest.json says (plugins/<id>/), found
+    ## where the player looks (discoverPlugins).
+    id*, name*, description*, adds*, version*: string
+    api*: string               ## the interface it needs, "major.minor"
+    onByDefault*: bool
+    order*: int                ## where it's listed (lower first), and asked first (Next, links)
+    library*: string           ## its library for this system, the full path
 
-proc findPluginLibrary*(id: string): string =
-  ## A plugin's library where the player looks; "" for none.
+const OsKey = when defined(windows): "windows" else: "linux"
+
+proc readManifest(dir: string): tuple[ok: bool, m: Manifest, why: string] =
+  let path = dir / "manifest.json"
+  if not fileExists(path): return
+  let j = try: parseFile(path) except CatchableError as e: return (false, Manifest(), e.msg)
+  var m = Manifest(id: j{"id"}.getStr, name: j{"name"}.getStr, description: j{"description"}.getStr,
+    adds: j{"adds"}.getStr, version: j{"version"}.getStr, api: j{"api"}.getStr,
+    onByDefault: j{"onByDefault"}.getBool(true), order: j{"order"}.getInt(100))
+  if m.id.len == 0 or m.name.len == 0: return (false, m, "no id or name in " & path)
+  let lib = j{"library", OsKey}.getStr
+  if lib.len == 0: return (false, m, "no library for " & OsKey)
+  m.library = dir / lib
+  if not fileExists(m.library): return (false, m, "not built (" & m.library & ")")
+  let v = m.api.split('.')
+  let (major, minor) = try: (parseInt(v[0]).uint32, parseInt(v[1]).uint32)
+                       except CatchableError: return (false, m, "no interface version")
+  if not compatible(major, minor):
+    return (false, m, "built for interface " & m.api & ", this player's is " & $ApiMajor & "." & $ApiMinor)
+  (true, m, "")
+
+proc discoverPlugins*(): seq[Manifest] =
+  ## Every plugin whose manifest the player finds where it looks, the first
+  ## found for an id (pluginDirs' order), in `order` then name. One it can't
+  ## use (no library for this system, another interface) is left out, said
+  ## so on stderr.
+  var seen: seq[string]
   for d in pluginDirs():
-    let p = d / id / libraryName(id)
-    if fileExists(p): return p
+    if not dirExists(d): continue
+    for kind, sub in walkDir(d):
+      if kind notin {pcDir, pcLinkToDir}: continue
+      let (ok, m, why) = readManifest(sub)
+      if m.id.len > 0 and m.id in seen: continue
+      if not ok:
+        if why.len > 0: stderr.writeLine "plugins: ", sub, ": ", why
+        continue
+      seen.add m.id
+      result.add m
+  result.sort(proc (a, b: Manifest): int = cmp((a.order, a.name), (b.order, b.name)))
 
 proc loadPlugin*(path: string, host: Host): tuple[plugin: Plugin, error: string] =
   ## The library at path made a Plugin, host its Host; error says why not.

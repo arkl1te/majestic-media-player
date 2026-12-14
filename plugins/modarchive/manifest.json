@@ -1,0 +1,14 @@
+{
+  "id": "modarchive",
+  "name": "ModArchive Music",
+  "description": "Plays music modules from modarchive.org at random, one after another, in the Default playlist.",
+  "adds": "Run > ModArchive Music; a ModArchive plugin submenu on the video's, the playlist's and the Library's menus",
+  "version": "0.1.0",
+  "api": "0.1",
+  "onByDefault": true,
+  "order": 10,
+  "library": {
+    "linux": "modarchive.so",
+    "windows": "modarchive.dll"
+  }
+}

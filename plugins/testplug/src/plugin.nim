@@ -1,5 +1,5 @@
-## A plugin for the test kits alone (its library built by them, listed with
-## -d:mmpTestPlugin, never in a release): two commands, each saying so on
+## A plugin for the test kits alone (its library built by them alone, never
+## in a release; its manifest beside it): two commands, each saying so on
 ## screen and on stderr, to show plugin commands work end to end (Options >
 ## Keys, keys and global keys, the palette, F1), each running its own.
 
