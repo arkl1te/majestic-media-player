@@ -56,7 +56,13 @@ build_vgmstream() {
   local common=(-DBUILD_CLI=OFF -DBUILD_V123=OFF -DBUILD_AUDACIOUS=OFF -DBUILD_FB2K=OFF
                 -DBUILD_WINAMP=OFF -DBUILD_XMPLAY=OFF -DBUILD_SHARED_LIBS=OFF)
   if [[ ${OS:-} == Windows_NT ]]; then
-    if ! vgm_run "configuring" 10 "$cm" -S "$VGM_SRC" -B "$VGM_OUT" -G "Visual Studio 17 2022" -A x64 "${common[@]}" ||
+    # FFMPEG_PATH set: vgmstream's own FFmpeg (ext_includes, ext_libs' DLLs), where
+    # it would look for one installed and, finding none, build without FFmpeg. The
+    # static C runtime (/MT), as Nim links Game Audio's DLL: CMake's default (/MD)
+    # leaves the C runtime's imports unresolved there.
+    if ! vgm_run "configuring" 10 "$cm" -S "$VGM_SRC" -B "$VGM_OUT" -G "Visual Studio 17 2022" -A x64 "${common[@]}" \
+           -DFFMPEG_PATH="$(cygpath -m "$PWD/$VGM_SRC/ext_includes/ffmpeg")" \
+           -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ||
        ! vgm_run "compiling" 40 "$cm" --build "$VGM_OUT" --config Release -j "$jobs" \
            --target libvgmstream libmpg123 libvorbis ffmpeg libcelt libspeex; then
       pb_log "WARNING: vgmstream failed to build ($VGM_OUT.log): building without it."

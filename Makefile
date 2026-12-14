@@ -21,13 +21,16 @@ PLUGIN_EXT   := so
 PLUGIN_FLAGS := -d:release --app:lib --noMain -d:useMalloc -d:noSignalHandler --hints:off \
                 --passC:-fvisibility=hidden --passL:-Wl,--version-script=$(CURDIR)/sdk/exports.map
 PLUGIN_LIBS  := $(foreach p,$(PLUGINS),plugins/$(p)/$(p).$(PLUGIN_EXT))
+# A Nim cache each: every main module is lib.nim, which would share one (two
+# built at once, make -j, would spoil each other's).
+PLUGIN_CACHE := $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/nim
 
 plugins: $(PLUGIN_LIBS)
 
 # Each one after the player (vgmstream, Game Audio's, is built with it).
 define plugin_rule
 plugins/$(1)/$(1).$(PLUGIN_EXT): $$(wildcard plugins/$(1)/src/*.nim) $$(wildcard sdk/*) deps.lock | $(BIN)
-	$$(NIM) c $$(PLUGIN_FLAGS) -o:$$@ plugins/$(1)/src/lib.nim
+	$$(NIM) c $$(PLUGIN_FLAGS) --nimcache:$(PLUGIN_CACHE)/mmp-plugin-$(1)_r -o:$$@ plugins/$(1)/src/lib.nim
 endef
 $(foreach p,$(PLUGINS) testplug,$(eval $(call plugin_rule,$(p))))
 

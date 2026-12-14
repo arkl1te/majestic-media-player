@@ -240,7 +240,12 @@ proc initPlugin*(host: ptr MmpHost, make: proc (h: Host): Plugin): ptr MmpPlugin
 
 template exportPlugin*(make: proc (h: Host): Plugin) =
   ## The library's entry point, mmp_plugin_init, making the plugin with `make`.
-  proc NimMain() {.importc, cdecl.}
+  # NimMain's prototype written out as Nim defines it in a library (exported:
+  # N_LIB_EXPORT), later in the same C file: MSVC wants the same linkage, and
+  # Nim 2.2.12 writes no prototype of an importc NimMain. On Linux the version
+  # script still hides it.
+  {.emit: "/*VARSECTION*/ N_LIB_EXPORT N_CDECL(void, NimMain)(void);".}
+  proc NimMain() {.importc, nodecl.}
   proc mmp_plugin_init(host: ptr MmpHost): ptr MmpPlugin {.exportc, dynlib, cdecl.} =
     NimMain()
     initPlugin(host, make)

@@ -23,3 +23,6 @@ ideas.txt
 # The AddressSanitizer build (make asan)
 /build-asan/
 /majestic-media-player-asan
+# MSVC's import library and exports file beside a plugin DLL (tools/windows.sh)
+/plugins/*/*.lib
+/plugins/*/*.exp

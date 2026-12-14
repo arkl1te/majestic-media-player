@@ -97,10 +97,15 @@ collect them again for a new libmpv.
 | `tools/windows.sh stage DIR` | Copy what ships (exe, DLLs, `cpu\`, `licenses\`) into DIR |
 
 vgmstream is built with MSVC by `tools/vgmstream.sh` (Visual Studio's own
-cmake when none is on the `PATH`) and linked in; its codecs are the DLLs
+cmake when none is on the `PATH`) and linked into Game Audio's DLL; its codecs are the DLLs
 vgmstream's repository ships (`ext_libs/dll-x64`: mpg123, libvorbis, its own
 FFmpeg build, CELT, speex), linked through import libraries made from their
-`.def` files and shipped beside the exe. Not yet tried on Windows.
+`.def` files and shipped in `plugins\gameaudio\`, beside that DLL. `FFMPEG_PATH` (its
+`ext_includes/ffmpeg`) is given so vgmstream uses its own FFmpeg: without it, finding none
+installed, it builds without FFmpeg (and the build asked for its `ffmpeg` target fails). It's
+built for the static C runtime (`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`, policy CMP0091),
+as Nim links: with CMake's default (`/MD`) the C runtime's imports are left unresolved.
+Tried on the laptop (2026-12-14): an ADX plays through `mmpplug://gameaudio/1`.
 
 The Run menu runs its command lines with Git for Windows' bash (set
 `MMP_BASH` to use another).
@@ -1391,15 +1396,22 @@ it held, to commit.
   ReplayGain analyses by id (`timer`, `replayGainStarted`, `replayGainDone` back to the plugin).
   A library has its own Nim runtime: built with `--app:lib --noMain -d:useMalloc
   -d:noSignalHandler` (the player's crash log keeps its handlers) and `-fvisibility=hidden` with
-  `sdk/exports.map` (`PLUGIN_FLAGS` in the Makefile, `make plugins`); exceptions stop at the
-  boundary (stderr). Loaded once, never unloaded (`dlopen` local), from the first of
+  `sdk/exports.map` (`PLUGIN_FLAGS` in the Makefile, `make plugins`), each in a Nim cache of its
+  own (`mmp-plugin-<id>_r`: every main module is `lib.nim`, which would share one); exceptions stop at the
+  boundary (stderr). `exportPlugin` writes `NimMain`'s C prototype itself (an emit, as the
+  library defines it, `N_LIB_EXPORT`): MSVC refuses a call before a declaration that differs,
+  and Nim 2.2.12 writes none for an importc `NimMain`. Loaded once, never unloaded (`dlopen` local; on Windows `LoadLibraryExW`,
+  `openLibrary`: a path in any script, the plugin's own folder searched for its DLLs, Game
+  Audio's vgmstream codecs there), from the first of
   `MMP_PLUGINS` (the kits), `plugins/` beside the binary, the user's data folder
   (`~/.local/share/majestic-media-player/plugins/`, where `make install` puts them):
   `pluginDirs`. Each plugin's folder holds its `manifest.json` (id, name, description, adds,
   version, `api`, onByDefault, `order`, `library` per OS): `discoverPlugins` reads them (the
   first found for an id), leaving out one without its library or built for another interface
   before loading anything; `plugins.findPlugins` makes them the list (`Plugins`, in `order`:
-  ModArchive Music 10, Game Audio 20), the Plugins window's and `loadPlugins`'. Game Audio's takes ~0.5 ms to load beside mpv's libraries.
+  ModArchive Music 10, Game Audio 20), the Plugins window's and `loadPlugins`'. Game Audio's takes ~0.5 ms to load beside mpv's libraries. On Windows `tools/windows.sh build`
+  makes `plugins\<id>\<id>.dll` (MSVC; vgmstream's codec DLLs into `plugins\gameaudio\`), and `stage`
+  copies each plugin's folder into the release.
   `tmp/plugbase/bytes` (`newlib`) checks its streams byte for byte through the library.
   Safety nets: every hook is timed, one taking 50 ms or more (`SlowHook`) said in the Run Log
   under Plugins (`pluginNote`: one note entry, `RunEntry.note`, shown or not), as is an

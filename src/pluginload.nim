@@ -6,14 +6,15 @@
 ## Everything here runs on the main thread but the decoder's procs, which
 ## go straight from the library to the decoder registry, untouched.
 
-import std/[dynlib, json, tables, strutils, os, algorithm, monotimes, times]
+import std/[json, tables, strutils, os, algorithm, monotimes, times]
+when not defined(windows): import std/dynlib
 import hostapi, mmpabi
 import crashlog
 
 type
   Loaded = ref object
     ## A library loaded, kept for good (GC_ref): its MmpHost's ctx.
-    lib: LibHandle
+    lib: pointer
     host: Host
     table: MmpHost
     plugin: ptr MmpPlugin
@@ -25,6 +26,34 @@ type
 var loaded: seq[Loaded]
 
 const SlowHook = 0.05  ## seconds a hook may take before the Run Log says so
+
+# --- the library itself ---------------------------------------------------------------
+
+when defined(windows):
+  # LoadLibraryExW: a path in any script (dynlib's LoadLibraryA takes the
+  # ANSI code page's alone), and the library's own folder searched for the
+  # DLLs it needs (Game Audio's codecs), then the usual places.
+  proc LoadLibraryExW(name: WideCString, file: pointer, flags: uint32): pointer {.
+    stdcall, importc, dynlib: "kernel32".}
+  proc GetProcAddress(module: pointer, name: cstring): pointer {.stdcall, importc, dynlib: "kernel32".}
+  proc GetLastError(): uint32 {.stdcall, importc, dynlib: "kernel32".}
+  const
+    LoadLibrarySearchDllLoadDir = 0x100'u32
+    LoadLibrarySearchDefaultDirs = 0x1000'u32
+
+  proc openLibrary(path: string): tuple[lib: pointer, error: string] =
+    let lib = LoadLibraryExW(newWideCString(path.absolutePath), nil,
+      LoadLibrarySearchDllLoadDir or LoadLibrarySearchDefaultDirs)
+    if lib == nil: (nil, "Windows error " & $GetLastError()) else: (lib, "")
+
+  proc symbol(lib: pointer, name: string): pointer = GetProcAddress(lib, name.cstring)
+else:
+  # dlopen: its symbols kept to itself (RTLD_LOCAL), all resolved at once.
+  proc openLibrary(path: string): tuple[lib: pointer, error: string] =
+    let lib = loadLib(path)
+    if lib == nil: (nil, "") else: (cast[pointer](lib), "")
+
+  proc symbol(lib: pointer, name: string): pointer = cast[LibHandle](lib).symAddr(name)
 
 proc pluginCall(l: Loaded, hook: string, args: JsonNode = nil): JsonNode =
   ## One of the plugin's hooks; null for none. A crash in it is the plugin's
@@ -206,9 +235,9 @@ proc discoverPlugins*(): seq[Manifest] =
 
 proc loadPlugin*(path: string, host: Host): tuple[plugin: Plugin, error: string] =
   ## The library at path made a Plugin, host its Host; error says why not.
-  let lib = loadLib(path)  # its own symbols kept to itself (RTLD_LOCAL)
-  if lib == nil: return (Plugin(), "can't be loaded: " & path)
-  let init = cast[MmpInit](lib.symAddr(InitSymbol))
+  let (lib, why) = openLibrary(path)
+  if lib == nil: return (Plugin(), "can't be loaded" & (if why.len > 0: " (" & why & ")" else: "") & ": " & path)
+  let init = cast[MmpInit](lib.symbol(InitSymbol))
   if init == nil: return (Plugin(), "isn't a plugin (no " & InitSymbol & "): " & path)
   let l = Loaded(lib: lib, host: host)
   GC_ref(l)  # for good: its MmpHost points at it

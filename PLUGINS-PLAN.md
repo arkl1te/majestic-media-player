@@ -479,7 +479,18 @@ Done in sub-steps, each verified against the baseline and committed by the user:
   crash. Not marked: a crash on a thread of the plugin's own. `make asan` (player and plugins
   with AddressSanitizer). Checked with the test plugin's slow, failing and crashing commands and
   a decoder whose probe crashes (main thread and a Library prober).
-- [ ] 2.5 Windows: `LoadLibraryExW`, the plugin folder for its DLLs (vgmstream's codecs), the laptop.
+- [x] 2.5 Windows: `LoadLibraryExW`, the plugin folder for its DLLs (vgmstream's codecs), the laptop.
+  Done (2026-12-14): `pluginload.openLibrary` (LoadLibraryExW with
+  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | DEFAULT_DIRS, GetProcAddress), `tools/windows.sh` builds the
+  plugin DLLs and stages `plugins\<id>\`. On the laptop (`tmp/winplug`: sync.sh, build.sh
+  there, run.sh): both plugins load from the folder beside the exe, and from a Japanese-named
+  folder alone (`MMP_PLUGINS`, a bare copy); none from nowhere; an ADX plays through
+  `mmpplug://gameaudio/1` both ways (the codec DLLs found in the plugin's folder). Fixed on
+  the way: `exportPlugin` writes `NimMain`'s prototype itself (MSVC; Nim 2.2.12 writes none);
+  a Nim cache per plugin (every main module is `lib.nim`); vgmstream on Windows had never built
+  (no FFmpeg without `FFMPEG_PATH`, `/MD` against Nim's static C runtime): both fixed in
+  `tools/vgmstream.sh`. Windows CI fails before any of it: the pinned libmpv download is gone
+  (404): it needs a new pin.
 - [ ] 2.6 Releases: the AppImage and the Windows zip bundle the plugins (CI builds them).
 
 Until 2.6, a release built by CI has no Game Audio (the library isn't bundled yet): no release
