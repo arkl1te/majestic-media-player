@@ -7,7 +7,7 @@
 ## go straight from the library to the decoder registry, untouched.
 
 import std/[json, tables, strutils, os, algorithm, monotimes, times]
-when not defined(windows): import std/dynlib
+when not defined(windows): import std/dynlib, appimage
 import hostapi, mmpabi
 import crashlog
 
@@ -176,12 +176,24 @@ proc addMenu(l: Loaded, m: PluginMenu, items: JsonNode) =
 # --- loading ----------------------------------------------------------------------
 
 proc pluginDirs*(): seq[string] =
-  ## Where plugins are looked for, first found first: MMP_PLUGINS (test kits),
-  ## beside the player (plugins/<id>/), the user's data folder.
+  ## Where plugins are looked for, first found first: MMP_PLUGINS (test kits);
+  ## the installation's own: beside the player (plugins/<id>/), make install's
+  ## (<prefix>/share/... beside <prefix>/bin), the AppImage's (its APPDIR's
+  ## share/...: where its program runs from depends on its loader); the
+  ## user's data folder.
+  var dirs: seq[string]
   for d in getEnv("MMP_PLUGINS").split(PathSep):
-    if d.len > 0: result.add d
-  result.add getAppDir() / "plugins"
-  result.add getDataDir() / "majestic-media-player" / "plugins"
+    if d.len > 0: dirs.add d
+  let app = getAppDir()
+  dirs.add app / "plugins"
+  when not defined(windows):
+    const Shared = "share" / "majestic-media-player" / "plugins"
+    if app.extractFilename == "bin": dirs.add app.parentDir / Shared
+    if appImageFile.len > 0: dirs.add getEnv("APPDIR") / Shared
+  dirs.add getDataDir() / "majestic-media-player" / "plugins"
+  for d in dirs:  # ~/.local/bin's share is the data folder, say: once
+    let d = d.normalizedPath
+    if d notin result: result.add d
 
 type
   Manifest* = object

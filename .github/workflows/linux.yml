@@ -59,9 +59,12 @@ jobs:
           name: licenses-appimage
           path: assets/licenses/appimage
 
-      # A clip for the tests below: 5 s of a test pattern and a tone.
+      # A clip for the tests below: 5 s of a test pattern and a tone; and 3 s
+      # of a tone as CRI ADX, which Game Audio (a bundled plugin) plays.
       - name: Test clip
-        run: ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=30 -f lavfi -i sine=frequency=440 -t 5 -c:v libx264 -pix_fmt yuv420p -c:a aac test.mp4
+        run: |
+          ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=30 -f lavfi -i sine=frequency=440 -t 5 -c:v libx264 -pix_fmt yuv420p -c:a aac test.mp4
+          ffmpeg -v error -f lavfi -i sine=frequency=440 -t 3 -ac 2 -c:a adpcm_adx tone.adx
 
       - uses: actions/upload-artifact@v4
         with:
@@ -71,7 +74,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: test-clip
-          path: test.mp4
+          path: |
+            test.mp4
+            tone.adx
 
   # The AppImage on systems other than the one it was made on, nothing of
   # Arch's on them: it plays the clip in a virtual X display, saves what the
@@ -118,6 +123,18 @@ jobs:
           test -s shot.png
           grep -qx 'dump width = 640' play.log
           grep -qx 'dump height = 360' play.log
+
+      # The plugins bundled: both on, and the ADX played by Game Audio's
+      # vgmstream (its stream), not by mpv's FFmpeg.
+      - name: Plays game audio through its bundled plugin
+        shell: bash
+        run: |
+          f=$PWD/${{ needs.build.outputs.name }}.AppImage
+          export XDG_CONFIG_HOME=$PWD/config-game XDG_CACHE_HOME=$PWD/cache-game
+          export MMP_SCRIPT="2:plugdump;2.2:vgmdump;3:quit"
+          timeout 60 "$f" "$PWD/tone.adx" 2>&1 | tee game.log
+          grep -qF 'plugins on=@["modarchive", "gameaudio"]' game.log
+          grep -q '^vgm path=tone.adx source=mmpplug://gameaudio/' game.log
 
       # A link: mpv can't open the page by itself, so the player offers to
       # install yt-dlp; the script says yes (Install), the player downloads it

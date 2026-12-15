@@ -131,6 +131,16 @@ desktop may lack; the AppImage's `bin` comes first on its `PATH`. Programs the
 player starts from the system get the system's environment back
 (anylinux.so), not the AppImage's library paths.
 
+The plugins (the script's `PLUGINS`, as the Makefile's) are bundled too:
+`build` installs them where `make install` would for `/usr`
+(`/usr/share/majestic-media-player/plugins/<id>/`), so the traced run finds
+them beside `/usr/bin`; `bundle` names their libraries to quick-sharun, for
+what they link to be bundled, then copies each plugin's folder to the
+AppDir's `share/majestic-media-player/plugins/` (not their copies among the
+libraries), where `pluginDirs` looks when running as an AppImage (its
+program's folder is no guide there: sharun's loader starts it). CI's test
+plays an ADX through Game Audio, both plugins on.
+
 One package's file is rebuilt: `tools/appimage.sh build` puts libpipewire,
 built from the same version's source (tag and commit pinned in the script)
 with `patches/pipewire.patch`, over Arch's before bundling, with makepkg's
@@ -146,7 +156,8 @@ Running from an AppImage (`src/appimage.nim`: `APPIMAGE` set and the program
 inside `APPDIR`), what outlives the temporary mount points at the
 `.AppImage` file instead: a restart (onto the CPU, into an update), Help >
 Check for Updates (downloads the release's `-x86_64.AppImage` next to it and
-renames it over it, same name, so launchers and associations stay valid), and
+renames it over it, same name, so launchers and associations stay valid: its
+plugins come with it), and
 the launcher entry Options > Formats writes to
 `~/.local/share/applications` before making it the default (marked
 `X-Majestic-AppImage`; one from `make install` or a package is left alone).
@@ -171,7 +182,7 @@ it held, to commit.
 | Command | What it does |
 |---|---|
 | `tools/appimage.sh deps` | Install the pinned packages (the archive is slow: retried) |
-| `tools/appimage.sh build` | Compile, then install the binary to `/usr/bin` for quick-sharun, and put the patched libpipewire over Arch's |
+| `tools/appimage.sh build` | Compile, then install the binary to `/usr/bin` and the plugins to `/usr/share/majestic-media-player/plugins` for quick-sharun, and put the patched libpipewire over Arch's |
 | `tools/appimage.sh bundle NAME` | Make `NAME.AppImage` |
 | `tools/appimage.sh all [NAME]` | The three of them |
 | `tools/appimage.sh licenses [APPDIR]` | Rewrite `assets/licenses/appimage/` for the packages in APPDIR, or else those it would hold |
@@ -1403,9 +1414,16 @@ it held, to commit.
   and Nim 2.2.12 writes none for an importc `NimMain`. Loaded once, never unloaded (`dlopen` local; on Windows `LoadLibraryExW`,
   `openLibrary`: a path in any script, the plugin's own folder searched for its DLLs, Game
   Audio's vgmstream codecs there), from the first of
-  `MMP_PLUGINS` (the kits), `plugins/` beside the binary, the user's data folder
-  (`~/.local/share/majestic-media-player/plugins/`, where `make install` puts them):
-  `pluginDirs`. Each plugin's folder holds its `manifest.json` (id, name, description, adds,
+  `MMP_PLUGINS` (the kits); the installation's own: `plugins/` beside the binary, make install's
+  `<prefix>/share/majestic-media-player/plugins/` beside a `<prefix>/bin`, an AppImage's
+  `$APPDIR/share/majestic-media-player/plugins/`; then the user's data folder
+  (`~/.local/share/majestic-media-player/plugins/`, where `make install` puts them by default):
+  `pluginDirs`. An update (Help > Check for Updates) brings the release's plugins, an older
+  player's being built for its interface: the AppImage holds them; on Windows each file of
+  `plugins\<id>\` is replaced (a loaded one moved aside as `.old`, removed next start); a
+  source build under a `bin` folder runs make install, which installs them, else
+  `updater.replacePlugins` copies the built ones beside the binary.
+  Each plugin's folder holds its `manifest.json` (id, name, description, adds,
   version, `api`, onByDefault, `order`, `library` per OS): `discoverPlugins` reads them (the
   first found for an id), leaving out one without its library or built for another interface
   before loading anything; `plugins.findPlugins` makes them the list (`Plugins`, in `order`:

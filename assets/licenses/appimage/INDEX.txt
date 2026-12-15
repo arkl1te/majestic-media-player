@@ -10,6 +10,7 @@ brotli	1.2.1-1	MIT	libmpv/brotli
 bubblewrap	0.13.1-1	LGPL-2.1-or-later	appimage/common/LGPL-2.1-or-later.txt
 bzip2	1.0.8-6	BSD	libmpv/bzip2
 cairo	1.18.6-1	LGPL-2.1-only OR MPL-1.1	appimage/common/LGPL-2.1-only.txt appimage/common/MPL-1.1.txt
+cmake	4.4.5-1	BSD-3-Clause	appimage/cmake
 curl	8.23.0-1	curl	libmpv/curl
 dav1d	1.5.4-1	BSD-2-Clause	libmpv/dav1d
 db5.3	5.3.28-7	Sleepycat	appimage/db5.3

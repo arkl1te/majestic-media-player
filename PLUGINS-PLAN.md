@@ -492,6 +492,18 @@ Done in sub-steps, each verified against the baseline and committed by the user:
   `tools/vgmstream.sh`. Windows CI fails before any of it: the pinned libmpv download is gone
   (404): it needs a new pin.
 - [ ] 2.6 Releases: the AppImage and the Windows zip bundle the plugins (CI builds them).
+  Code ready (2026-12-14), CI to confirm once pushed: the Windows zip has them since 2.5
+  (`stage`); `tools/appimage.sh` installs them under `/usr/share/majestic-media-player/plugins`
+  for quick-sharun (their libraries named, for what they link) and copies their folders to the
+  AppDir's `share/`; `pluginDirs` also looks in make install's `<prefix>/share/...` beside
+  `<prefix>/bin` (a `PREFIX=/usr/local` install's plugins were never found) and an AppImage's
+  `$APPDIR/share/...`; the updater brings the release's plugins (Windows `plugins\<id>\`, a
+  source build's beside the binary). Checked locally: a binary in a prefix, in an AppDir
+  laid out as quick-sharun's (APPDIR, APPIMAGE), in neither, and with a foreign APPDIR;
+  `replacePlugins` (`tmp/plugbase/unit/upd`). CI's AppImage test plays an ADX through Game
+  Audio with both plugins on. The AppImage's license check failed already at a812c2f (cmake, likely its
+  `share/mime` file, read since the MIME work of fb85a34): `assets/licenses/appimage` rewritten.
+  Left: the user pushes; the Linux run passes (the Windows one needs libmpv repinned first).
 
 Until 2.6, a release built by CI has no Game Audio (the library isn't bundled yet): no release
 before then.
