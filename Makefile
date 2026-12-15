@@ -1,38 +1,49 @@
 # Majestic Media Player — build with `make`, run with `make run`.
-# Requires: nim >= 2.2, git, mpv (libmpv), mesa/libGL, libX11, libXrandr; cmake, mpg123,
-# libvorbis and speex for vgmstream (game audio; built without it when cmake is missing).
+# Requires: nim >= 2.2, git, mpv (libmpv), mesa/libGL, libX11, libXrandr; and what
+# the plugins need (Game Audio: cmake, mpg123, libvorbis, FFmpeg and speex for vgmstream,
+# built without it when cmake is missing; see its README).
 
 NIM      ?= nim
 BIN      := majestic-media-player
 SRC      := src/majestic.nim
 NIMFLAGS ?= -d:release
 
-.PHONY: all deps run debug clean plugins
+.PHONY: all deps run debug clean plugins plugin-libs
 
 all: $(BIN) plugins
 
-# Plugins: libraries built in place (plugins/<id>/<id>.so), loaded by the
-# player through the plugin interface (sdk/mmp_plugin.h). Built with their own
-# Nim runtime: no main, no signal handlers of their own (the player's crash
-# log keeps its), malloc for memory (threads of the player's call in), and
-# mmp_plugin_init the only symbol they show.
-PLUGINS      := gameaudio modarchive
-PLUGIN_EXT   := so
+# Plugins: each its own repository in plugins/<id> (ignored here), its library
+# built in place (plugins/<id>/<id>.so) by its own build.sh against this tree's
+# sdk/ (tools/plugins.sh): plugins.lock pins the ones releases bundle, a missing
+# one cloned at its pin; a folder already there is built as it is, said how it
+# stands against its pin. Each library has its own Nim runtime: no main, no
+# signal handlers of its own (the player's crash log keeps its), malloc for
+# memory (threads of the player's call in), mmp_plugin_init the only symbol it
+# shows. The list is read after the fetch, by a second make.
+PLUGIN_EXT := so
+PLUGINS     = $(patsubst plugins/%/build.sh,%,$(wildcard plugins/*/build.sh))
+
+plugins:
+	@./tools/plugins.sh fetch
+	@./tools/plugins.sh status
+	@$(MAKE) --no-print-directory plugin-libs
+
+plugin-libs: $(foreach p,$(PLUGINS),plugins/$(p)/$(p).$(PLUGIN_EXT))
+
+define plugin_rule
+plugins/$(1)/$(1).$(PLUGIN_EXT): $$(wildcard plugins/$(1)/build.sh plugins/$(1)/deps.lock plugins/$(1)/src/*.nim plugins/$(1)/tools/*.sh) $$(wildcard sdk/*)
+	@NIM=$$(NIM) ./tools/plugins.sh build $(1)
+endef
+$(foreach p,$(PLUGINS),$(eval $(call plugin_rule,$(p))))
+
+# The test plugin (the kits'; tracked here, never in a release), built with the
+# player's own settings (config.nims: sdk/ and vendor/ found). A Nim cache of
+# its own: every plugin's main module is lib.nim.
 PLUGIN_FLAGS := -d:release --app:lib --noMain -d:useMalloc -d:noSignalHandler --hints:off \
                 --passC:-fvisibility=hidden --passL:-Wl,--version-script=$(CURDIR)/sdk/exports.map
-PLUGIN_LIBS  := $(foreach p,$(PLUGINS),plugins/$(p)/$(p).$(PLUGIN_EXT))
-# A Nim cache each: every main module is lib.nim, which would share one (two
-# built at once, make -j, would spoil each other's).
 PLUGIN_CACHE := $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/nim
-
-plugins: $(PLUGIN_LIBS)
-
-# Each one after the player (vgmstream, Game Audio's, is built with it).
-define plugin_rule
-plugins/$(1)/$(1).$(PLUGIN_EXT): $$(wildcard plugins/$(1)/src/*.nim) $$(wildcard sdk/*) deps.lock | $(BIN)
-	$$(NIM) c $$(PLUGIN_FLAGS) --nimcache:$(PLUGIN_CACHE)/mmp-plugin-$(1)_r -o:$$@ plugins/$(1)/src/lib.nim
-endef
-$(foreach p,$(PLUGINS) testplug,$(eval $(call plugin_rule,$(p))))
+plugins/testplug/testplug.$(PLUGIN_EXT): $(wildcard plugins/testplug/src/*.nim) $(wildcard sdk/*)
+	$(NIM) c $(PLUGIN_FLAGS) --nimcache:$(PLUGIN_CACHE)/mmp-plugin-testplug_r -o:$@ plugins/testplug/src/lib.nim
 
 # AddressSanitizer build for plugin work: a plugin's memory bugs show where
 # they happen (they share the player's heap). Run it with the plugins it built:
@@ -40,9 +51,11 @@ $(foreach p,$(PLUGINS) testplug,$(eval $(call plugin_rule,$(p))))
 ASAN_FLAGS := -d:useMalloc --debugger:native --passC:-fsanitize=address --passL:-fsanitize=address \
               --passC:-fno-omit-frame-pointer
 .PHONY: asan
-asan:
+# (The plugins built first: Game Audio's vgmstream comes from its own build.)
+asan: plugins
 	@./tools/build.sh $(NIM) c -d:release $(ASAN_FLAGS) --nimcache:build-asan/cache/player -o:$(BIN)-asan $(SRC)
-	for p in $(PLUGINS) testplug; do \
+	for f in plugins/*/build.sh plugins/testplug/manifest.json; do \
+	  p=$${f#plugins/}; p=$${p%%/*}; \
 	  $(NIM) c $(PLUGIN_FLAGS) $(ASAN_FLAGS) --nimcache:build-asan/cache/$$p -o:build-asan/plugins/$$p/$$p.$(PLUGIN_EXT) plugins/$$p/src/lib.nim || exit 1; \
 	  cp plugins/$$p/manifest.json build-asan/plugins/$$p/; \
 	done
@@ -81,7 +94,8 @@ PLUGINDIR := $(PREFIX)/share/majestic-media-player/plugins
 .PHONY: install uninstall
 install: $(BIN) plugins
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(BIN)
-	for p in $(PLUGINS); do \
+	for f in plugins/*/build.sh; do \
+	  p=$${f#plugins/}; p=$${p%%/*}; \
 	  install -Dm644 plugins/$$p/$$p.$(PLUGIN_EXT) $(DESTDIR)$(PLUGINDIR)/$$p/$$p.$(PLUGIN_EXT) || exit 1; \
 	  install -Dm644 plugins/$$p/manifest.json $(DESTDIR)$(PLUGINDIR)/$$p/manifest.json || exit 1; \
 	done

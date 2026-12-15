@@ -13,11 +13,11 @@
 # and libopenmpt, which the tracker chart reads modules with (mpv has its own
 # copy built in, which nothing else can call). Their licenses go in licenses\
 # (assets/licenses/README.txt): keep it in step when changing a pinned version.
-# vgmstream (game audio) is built from source by tools/vgmstream.sh, with
-# Visual Studio's cmake, and its codec DLLs come from its own repository.
-# The plugins (plugins/<id>/) are built as DLLs beside their manifests, Game
-# Audio's with vgmstream's codec DLLs in its folder (the player looks there
-# for a plugin's own DLLs); stage copies plugins\<id>\ as built.
+# The plugins, each its own repository in plugins/<id> (plugins.lock: cloned
+# at their pins when missing), are built by their own build.sh (tools/plugins.sh
+# dist), each into its release folder, plugins/<id>/dist/<id>: its DLL, its
+# manifest, the DLLs it needs (Game Audio's vgmstream codecs; the player looks
+# for a plugin's own DLLs in its folder) and its licenses; stage copies those.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/progress.sh
@@ -37,13 +37,6 @@ OPENMPT_SHA256=a23e375e576e3a6997ffeeb6cf34488e9020e2a5d8226856b02628b6a87c5e8e
 OPENMPT_DIR=vendor/libopenmpt
 # libopenmpt.dll won't load without the others.
 OPENMPT_DLLS=(libopenmpt.dll openmpt-mpg123.dll openmpt-ogg.dll openmpt-vorbis.dll openmpt-zlib.dll)
-# vgmstream's codecs (tools/vgmstream.sh links them in through import
-# libraries), from its repository's ext_libs at the pinned release.
-VGM_DLLS=(libmpg123-0.dll libvorbis.dll avcodec-vgmstream-63.dll avformat-vgmstream-63.dll
-          avutil-vgmstream-61.dll swresample-vgmstream-7.dll libcelt-0061.dll libcelt-0110.dll
-          libspeex-1.dll)
-VGM_DLL_DIR=vendor/vgmstream/ext_libs/dll-x64
-PLUGINS=(gameaudio modarchive)
 APP_DIR="${LOCALAPPDATA:?}/Programs/Majestic Media Player"
 SHORTCUT="${APPDATA:?}/Microsoft/Windows/Start Menu/Programs/Majestic Media Player.lnk"
 
@@ -144,18 +137,8 @@ build() {
   ./tools/build.sh nim c --cc:vcc "${res[@]}" "$@" -o:"$BIN" src/majestic.nim
   cp "$LIBMPV_DIR/libmpv-2.dll" .
   cp "${OPENMPT_DLLS[@]/#/$OPENMPT_DIR/}" .
-  # The plugins, a DLL each beside its manifest (their own Nim runtime: no
-  # main, no signal handlers of their own, malloc for memory). A Nim cache
-  # each: every main module is lib.nim, which would share one.
-  local p
-  for p in "${PLUGINS[@]}"; do
-    nim c --cc:vcc --app:lib --noMain -d:release -d:useMalloc -d:noSignalHandler --hints:off \
-      --nimcache:"$(cygpath -w "$HOME/nimcache/mmp-plugin-${p}_r")" \
-      -o:"plugins/$p/$p.dll" "plugins/$p/src/lib.nim"
-  done
-  # Game Audio built with vgmstream (vendor/vgmstream-build/link.txt): its
-  # codec DLLs in its folder, where it's loaded from.
-  if [[ -f vendor/vgmstream-build/link.txt ]]; then cp "${VGM_DLLS[@]/#/$VGM_DLL_DIR/}" plugins/gameaudio/; fi
+  # The plugins, each by its own build.sh, into its release folder.
+  ./tools/plugins.sh dist
   mkdir -p cpu
   cp "${MESA_DLLS[@]/#/$MESA_DIR/}" cpu/
 }
@@ -165,13 +148,13 @@ stage() {
   local dest=${1:?usage: tools/windows.sh stage DIR}
   mkdir -p "$dest/cpu" "$dest/licenses/libopenmpt"
   cp "$BIN" libmpv-2.dll "${OPENMPT_DLLS[@]}" "$dest/"
-  # Each plugin's folder as built: its DLL, its manifest, its own DLLs.
-  local p
-  for p in "${PLUGINS[@]}"; do
-    mkdir -p "$dest/plugins/$p"
-    cp "plugins/$p/$p.dll" "plugins/$p/manifest.json" "$dest/plugins/$p/"
+  # Each plugin's release folder: its DLL, its manifest, its own DLLs, its licenses.
+  local d
+  for d in plugins/*/dist/*/; do
+    [[ -d $d ]] || continue  # none built
+    mkdir -p "$dest/plugins"
+    cp -r "${d%/}" "$dest/plugins/"
   done
-  if [[ -f vendor/vgmstream-build/link.txt ]]; then cp "${VGM_DLLS[@]/#/plugins/gameaudio/}" "$dest/plugins/gameaudio/"; fi
   cp cpu/* "$dest/cpu/"
   cp -r assets/licenses/* "$dest/licenses/"
   # The AppImage's (tools/appimage.sh).

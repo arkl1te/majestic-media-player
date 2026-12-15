@@ -491,7 +491,7 @@ Done in sub-steps, each verified against the baseline and committed by the user:
   (no FFmpeg without `FFMPEG_PATH`, `/MD` against Nim's static C runtime): both fixed in
   `tools/vgmstream.sh`. Windows CI fails before any of it: the pinned libmpv download is gone
   (404): it needs a new pin.
-- [ ] 2.6 Releases: the AppImage and the Windows zip bundle the plugins (CI builds them).
+- [x] 2.6 Releases: the AppImage and the Windows zip bundle the plugins (CI builds them).
   Code ready (2026-12-14), CI to confirm once pushed: the Windows zip has them since 2.5
   (`stage`); `tools/appimage.sh` installs them under `/usr/share/majestic-media-player/plugins`
   for quick-sharun (their libraries named, for what they link) and copies their folders to the
@@ -512,7 +512,8 @@ Done in sub-steps, each verified against the baseline and committed by the user:
   AppImage's ADX plays on all four systems; but the Windows runner moved to Visual Studio 2026
   and vgmstream, configured for "Visual Studio 17 2022", silently built without it. Now cmake
   picks the newest Visual Studio (2022 on the laptop: built and run again), and
-  `MMP_REQUIRE_VGMSTREAM` (both workflows) makes such a failure stop CI. Left: that run passing.
+  `MMP_REQUIRE_VGMSTREAM` (both workflows) makes such a failure stop CI. Done: CI at d96d306
+  built vgmstream on Visual Studio 2026; the Windows zip holds both plugin folders complete.
 
 Until 2.6, a release built by CI has no Game Audio (the library isn't bundled yet): no release
 before then.
@@ -552,13 +553,25 @@ User: commit (in one go, or interface + SDK / loader / plugin builds).
 
 ### Phase 3: separate repos
 
+Decided (2026-12-15): repositories `arkl1te/majestic-gameaudio` and `arkl1te/majestic-modarchive`
+(public, like the player), ISC like the player; a plugin's license files live in its own
+repository (`licenses/`) and ship in its folder, not copied into the player's `assets/licenses`.
+`tmp/split/split.sh` + `tmp/split/README.txt` (the user's steps) are ready.
+
 Claude prepares:
 
-- [ ] `tmp/split/split.sh`: `git filter-repo` commands, one fresh clone per plugin repo, run in
+- [x] `tmp/split/split.sh`: `git filter-repo` commands, one fresh clone per plugin repo, run in
   `tmp/` so this repo is never touched; each keeps only its paths, with their history (Game Audio:
   `vgm.nim`, `vgmexts.nim`, `tools/vgmstream.sh`, its patches, its licenses, the vgmstream
   `deps.lock` line; ModArchive: `modarchive.nim` and its plugin folder).
-- [ ] Each repo's README, LICENSE, CI workflow, build script, ready to add.
+- [x] Each repo's README, LICENSE, CI workflow, build script, ready to add.
+  Done 2026-12-15: split run and pushed by the user (9 commits each). In each clone
+  (`tmp/split/out/<repo>`): `build.sh` (deps.lock: the player's `sdk/` at a pinned commit,
+  sparse, or the player tree's own when nested in `plugins/<id>`; zippy / vgmstream;
+  `--skipParentCfg`; `dist` makes the release zip with `licenses/`), CI (Arch + Windows,
+  release on `v*`), README, LICENSE (ISC), `.gitignore`; Game Audio's vgm.nim finds vgmstream
+  in its own `vendor/`. Built standalone on Linux and Windows (laptop); the player loads
+  both from their zips on both; ModArchive scenarios match the baseline.
 
 User:
 
@@ -567,14 +580,25 @@ User:
 
 Claude then:
 
-- [ ] Plugin repos' working trees: CI workflows and build files. CI builds a Linux `.so` on the
-  AppImage's glibc baseline image (vgmstream linked statically), a mingw `.dll`, a release zip
-  (manifest, library, licenses); pins its own Nim version; fetches `sdk/` from the player repo at
-  a pinned tag.
-- [ ] Player tree: remove `plugins/` contents from tracking, add `plugins.lock` (empty pins),
-  update Makefile (cmake, mpg123, libvorbis, speex no longer needed), TECHNICAL.md (Plugins,
-  ModArchive, Game Audio sections, file table), `tools/build.sh`, `tools/windows.sh`,
-  `tools/appimage.sh`.
+- [x] Plugin repos' working trees: CI workflows and build files (see above). Changed from the
+  first plan: CI builds on Arch and on Windows with MSVC (as the player does, not mingw); `sdk/`
+  is pinned by commit (the player has no tag with it yet). Their Windows CI first failed on CRLF
+  (`deps.lock` read with `\r`): `.gitattributes` keeps `*.sh` and `*.lock` LF, as the player's.
+- [x] Player tree, prepared 2026-12-15 (uncommitted): `.gitignore` (`/plugins/*` but
+  `plugins/testplug/`), `plugins.lock` (commit pins), `tools/plugins.sh` (fetch, status, build,
+  dist), Makefile (plugins built by their `build.sh`, the list read after the fetch; testplug by
+  the player's flags), `tools/build.sh` (no vgmstream), `tools/vgmstream.sh`, `deps.lock`'s
+  vgmstream line, `assets/licenses/vgmstream.txt` and `CELT.txt` gone (Game Audio's now),
+  `tools/windows.sh` / `tools/appimage.sh` (each plugin's release folder, licenses in it),
+  license READMEs, TECHNICAL.md. Changed from the first plan: release builds build each plugin
+  from its pinned commit with the release's own toolchain, rather than downloading the plugins'
+  prebuilt zips: a Linux `.so` built elsewhere links other sonames of FFmpeg and the rest than
+  the AppImage bundles, and the Windows build already has MSVC and vgmstream's codec DLLs.
+  The plugins' own release zips are for installing a plugin on its own (Phase 4).
+  Checked in a copy of the tree without the two plugin folders (`tmp/p3test`): `make` clones
+  both at their pins and builds them, a second `make` builds nothing, `make install` lays them
+  out, `status` warns as it should; the player built there plays game audio through them and
+  ModArchive's scenarios match the baseline (but the test plugin, built beside it, listed on).
 
 User:
 
@@ -706,7 +730,8 @@ Phase 2.
 
 ## 11. Open items
 
-- Bundled plugins' licenses (Phase 3): committed in `assets/licenses`, or cached pinned zips.
+- Bundled plugins' licenses (Phase 3): decided 2026-12-15, each plugin's own `licenses/`, shipped
+  in its folder.
 - Whether to keep `tick` at all for third parties (current plan: opt-in via manifest).
 - An unexplained thread of the user's running player at ~79% of a core (a Nim-created thread
   named `majestic-media-`, few context switches, i.e. busy-running) seen 2026-12-07 while playing

@@ -7,7 +7,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/progress.sh
 source tools/fetch_deps.sh
-source tools/vgmstream.sh
 
 STAGE_LO=0 STAGE_HI=100
 if [[ ! -f vendor/.stamp || deps.lock -nt vendor/.stamp || tools/fetch_deps.sh -nt vendor/.stamp || -n $(find patches -newer vendor/.stamp 2>/dev/null) ]]; then
@@ -17,7 +16,6 @@ if [[ ! -f vendor/.stamp || deps.lock -nt vendor/.stamp || tools/fetch_deps.sh -
   (( PB_TTY )) || pb_log "Dependencies ready."
   STAGE_LO=40 STAGE_HI=100
 fi
-build_vgmstream
 
 # Compile: one line each for checking modules, C compilation and linking.
 # Nim reports one [Processing] hint per module it checks and one

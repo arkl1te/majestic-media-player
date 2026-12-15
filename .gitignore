@@ -17,12 +17,13 @@ draft.txt
 ideas.txt
 /*.AppImage
 /.vscode
-# Plugin libraries built in place (plugins/<id>/<id>.so, .dll)
+# Plugins: each its own repository, cloned into plugins/<id> (plugins.lock);
+# the test plugin alone is tracked here
+/plugins/*
+!/plugins/testplug/
+# The test plugin's library, built in place
 /plugins/*/*.so
 /plugins/*/*.dll
 # The AddressSanitizer build (make asan)
 /build-asan/
 /majestic-media-player-asan
-# MSVC's import library and exports file beside a plugin DLL (tools/windows.sh)
-/plugins/*/*.lib
-/plugins/*/*.exp

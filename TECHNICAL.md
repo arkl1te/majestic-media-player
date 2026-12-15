@@ -59,18 +59,23 @@ window that isn't falls behind a topmost owner).
 Dependencies are pinned in `deps.lock` and cloned by `tools/fetch_deps.sh`, so
 builds don't depend on whatever is in `~/.nimble`.
 
-vgmstream (game audio, `plugins/gameaudio/src/vgm.nim`) is pinned there too, at a release, and
-built by `tools/vgmstream.sh` (sourced by `tools/build.sh`) into
-`vendor/vgmstream-build`: a static libvgmstream linked into the Game Audio plugin's library, with
-the system's mpg123, libvorbis, FFmpeg and speex for its codecs (vgmstream's
-CMake leaves out a codec whose library is missing) and both CELT versions FSB
-files use, which its CMake downloads from xiph.org and builds. It's built
-again only when the pin or the script changes (`vendor/vgmstream-build/.stamp`).
-`link.txt` there holds the linker flags for what was built; without it (no
-cmake, a failed build, warned about) Game Audio builds without vgmstream, and
-`-d:noVgmstream` leaves it out on purpose. With `MMP_REQUIRE_VGMSTREAM` set (both
-CI workflows) a failed build stops the build instead, the end of vgmstream's
-build log shown: a release never ships Game Audio without it.
+The plugins are their own repositories (`arkl1te/majestic-gameaudio`,
+`arkl1te/majestic-modarchive`), each in `plugins/<id>` here, ignored by this one
+(`.gitignore`: `/plugins/*` but the test plugin, which stays tracked). `plugins.lock`
+pins the ones releases bundle (id, repository, commit); `tools/plugins.sh` clones a
+missing one at its pin (`fetch`), says how each folder stands (`status`: branch,
+commit, uncommitted changes; a warning when it's behind its pin, has no `build.sh`
+or has parted from it) and builds each with its own `build.sh` against this tree's
+`sdk/` (`build`, `dist`: its release folder, `plugins/<id>/dist/<id>`: library,
+manifest, the libraries it needs, its licenses). A local folder always wins over
+the pin, so work in progress is what's built, said so. `make` runs `fetch` and
+`status`, then a second make (the list read after the fetch) builds each plugin
+whose sources, `build.sh`, `deps.lock` or `sdk/` changed. Each plugin pins its own
+dependencies (`deps.lock` there: the player's `sdk/` at a commit, used when built
+on its own; vgmstream, zippy) and builds them itself: vgmstream's build, its
+codecs and Visual Studio's quirks are Game Audio's (its `tools/vgmstream.sh`);
+`MMP_REQUIRE_VGMSTREAM` (both CI workflows) goes on to it, so a failed vgmstream
+build stops the build: a release never ships Game Audio without it.
 
 ### Windows
 
@@ -108,19 +113,11 @@ libmpv block, and a new mirror release.
 | `tools/windows.sh install` / `uninstall` | Same as `./install.sh` / `--uninstall` |
 | `tools/windows.sh stage DIR` | Copy what ships (exe, DLLs, `cpu\`, `licenses\`) into DIR |
 
-vgmstream is built with MSVC by `tools/vgmstream.sh` (Visual Studio's own
-cmake when none is on the `PATH`) and linked into Game Audio's DLL; its codecs are the DLLs
-vgmstream's repository ships (`ext_libs/dll-x64`: mpg123, libvorbis, its own
-FFmpeg build, CELT, speex), linked through import libraries made from their
-`.def` files and shipped in `plugins\gameaudio\`, beside that DLL. `FFMPEG_PATH` (its
-`ext_includes/ffmpeg`) is given so vgmstream uses its own FFmpeg: without it, finding none
-installed, it builds without FFmpeg (and the build asked for its `ffmpeg` target fails). It's
-built for the static C runtime (`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`, policy CMP0091),
-as Nim links: with CMake's default (`/MD`) the C runtime's imports are left unresolved.
-No generator is named: cmake takes the newest Visual Studio it finds (CI's
-runner moved from 2022 to 2026, and a build naming "Visual Studio 17 2022"
-silently left vgmstream out). Tried on the laptop (2026-12-14): an ADX plays
-through `mmpplug://gameaudio/1`.
+`tools/windows.sh build` builds the plugins with `tools/plugins.sh dist` (each its
+`build.sh`, MSVC; Game Audio's vgmstream with its codec DLLs, which go in its
+folder) and `stage` copies each release folder to `plugins\<id>\`, its licenses
+in it (`assets/licenses/README.txt` points there). Tried on the laptop
+(2026-12-14): an ADX plays through `mmpplug://gameaudio/1`.
 
 The Run menu runs its command lines with Git for Windows' bash (set
 `MMP_BASH` to use another).
@@ -146,9 +143,9 @@ desktop may lack; the AppImage's `bin` comes first on its `PATH`. Programs the
 player starts from the system get the system's environment back
 (anylinux.so), not the AppImage's library paths.
 
-The plugins (the script's `PLUGINS`, as the Makefile's) are bundled too:
-`build` installs them where `make install` would for `/usr`
-(`/usr/share/majestic-media-player/plugins/<id>/`), so the traced run finds
+The plugins (plugins.lock's, built by `tools/plugins.sh dist`) are bundled too:
+`build` installs each release folder (licenses included) where `make install`
+would for `/usr` (`/usr/share/majestic-media-player/plugins/<id>/`), so the traced run finds
 them beside `/usr/bin`; `bundle` names their libraries to quick-sharun, for
 what they link to be bundled, then copies each plugin's folder to the
 AppDir's `share/majestic-media-player/plugins/` (not their copies among the
@@ -1422,7 +1419,8 @@ it held, to commit.
   ReplayGain analyses by id (`timer`, `replayGainStarted`, `replayGainDone` back to the plugin).
   A library has its own Nim runtime: built with `--app:lib --noMain -d:useMalloc
   -d:noSignalHandler` (the player's crash log keeps its handlers) and `-fvisibility=hidden` with
-  `sdk/exports.map` (`PLUGIN_FLAGS` in the Makefile, `make plugins`), each in a Nim cache of its
+  `sdk/exports.map` (each plugin's `build.sh`, ignoring this tree's `config.nims`; the test
+  plugin's `PLUGIN_FLAGS` in the Makefile), each in a Nim cache of its
   own (`mmp-plugin-<id>_r`: every main module is `lib.nim`, which would share one); exceptions stop at the
   boundary (stderr). `exportPlugin` writes `NimMain`'s C prototype itself (an emit, as the
   library defines it, `N_LIB_EXPORT`): MSVC refuses a call before a declaration that differs,
@@ -1480,7 +1478,8 @@ it held, to commit.
 | `src/modstream.nim` | A module played through libopenmpt as a WAV stream mpv reads, for pitch shift and unstretched samples |
 | `src/midistream.nim`, `src/fluidsynth.nim` | MIDI files played through FluidSynth as a WAV stream mpv reads; the SoundFont lookup |
 | `src/wsaud.nim` | Westwood .aud: IMA ADPCM decoded from the start into a WAV stream mpv reads (seeks at full loudness), true lengths |
-| `plugins/gameaudio/src/` (`vgm.nim`, `vgmexts.nim`, `plugin.nim`, `lib.nim`) | Game Audio: vgmstream bound as a decoder (open, render, seek, close, probe), looped and faded; its extensions; the plugin |
+| `plugins.lock`, `tools/plugins.sh` | The plugins releases bundle, pinned; cloning, status and building them (each by its own `build.sh`) |
+| `plugins/gameaudio/src/` (`vgm.nim`, `vgmexts.nim`, `plugin.nim`, `lib.nim`; its own repository, majestic-gameaudio) | Game Audio: vgmstream bound as a decoder (open, render, seek, close, probe), looped and faded; its extensions; the plugin |
 | `plugins/testplug/src/` | The test kits' plugin library (built by the kits alone): two commands, to test plugin commands |
 | `src/decoders.nim` | The plugins' decoders: their extensions and kinds, on or off by plugin, songs of a file as `<file>#<n>` entries, what's known of a song (cached) |
 | `src/decodestream.nim` | A decoder's song as a float WAV stream: `mmpplug://` for mpv, and read from its start for the waveform, ReplayGain and loop clips |
@@ -1512,7 +1511,7 @@ it held, to commit.
 | `sdk/hostapi.nim` | What a plugin may ask of the player (`Host`) and gives it (`Plugin`): verbs, copies of the state, menus and Options pages as data, commands, decoders, settings, timers |
 | `sdk/mmp_plugin.h`, `sdk/mmpabi.nim`, `sdk/mmpsdk.nim`, `sdk/exports.map` | The plugin interface: its C header, its structs in Nim, a plugin library's side (`exportPlugin`), the symbols a library shows |
 | `src/pluginload.nim` | A plugin library loaded: its hooks made a `Plugin`, the player's verbs answered; where plugins are looked for |
-| `plugins/modarchive/src/plugin.nim` | ModArchive Music: Play, songs fetched ahead and added, links, its menus, ReplayGain first, migration and Refresh Tags, all through hostapi |
+| `plugins/modarchive/src/plugin.nim` (its own repository, majestic-modarchive) | ModArchive Music: Play, songs fetched ahead and added, links, its menus, ReplayGain first, migration and Refresh Tags, all through hostapi |
 | `plugins/modarchive/src/modarchive.nim` | ModArchive Music's side of the web: a random module found and downloaded from modarchive.org into the cache by year uploaded, its page's tags in its .m2c, unzipped on a thread |
 | `src/mediactl*.nim` | Task bar media controls (MPRIS / Windows thumbnail toolbar) |
 | `src/globalkeys.nim` | Global keys (portal GlobalShortcuts / XGrabKey / RegisterHotKey) |

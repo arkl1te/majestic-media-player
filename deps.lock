@@ -1,4 +1,4 @@
-# name url commit  (Silky HEAD + the versions its nimby.lock pins; vgmstream: release r2168, a C library built by tools/vgmstream.sh)
+# name url commit  (Silky HEAD + the versions its nimby.lock pins)
 silky   https://github.com/treeform/silky   b7f59fb7670a42bfe4302b327ec55ed11d76d0d4
 shady   https://github.com/treeform/shady   f9ab26d946c32cd9da7c04394a1353a375a9dba5
 vmath   https://github.com/treeform/vmath   ddfcd738578c47ed3330b917f5efecf5a15128b2
@@ -19,4 +19,3 @@ dx12    https://github.com/treeform/dx12    2b50efe4211d0df41237d3b1d121566ccdea
 metal4  https://github.com/treeform/metal4  2ee853339f6444a8844a5e4156e726ee52530bef
 vk14    https://github.com/treeform/vk14    545a3b1516234ab4471c8f4c7b59b378c2de2c2c
 fluffy  https://github.com/treeform/fluffy  2012906732cc104dc08fb80a3cec976ddfd9a98a
-vgmstream https://github.com/vgmstream/vgmstream d9875b1fff307e4759dfb85e49e3d5e6fb196f7c
