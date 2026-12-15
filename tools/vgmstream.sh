@@ -1,22 +1,36 @@
 #!/usr/bin/env bash
 # Builds libvgmstream (vendor/vgmstream, pinned in deps.lock), the decoder of
-# game audio formats (src/plugins/gameaudio/vgm.nim), as a static library the player links in:
-# vendor/vgmstream-build. Sourced by tools/build.sh, which builds it again
-# only when the pinned commit or this script changes.
+# game audio formats (plugins/gameaudio/src/vgm.nim), as a static library Game Audio's
+# library links in: vendor/vgmstream-build. Sourced by tools/build.sh, which builds it
+# again only when the pinned commit or this script changes.
 #
 # Its codecs come from the system's libraries (mpg123, libvorbis, FFmpeg,
 # speex, found by vgmstream's CMake: a missing one leaves its formats out)
 # and the two CELT versions FSB files use, which vgmstream's CMake fetches
 # from xiph.org and builds itself (static, their symbols renamed apart).
 # vendor/vgmstream-build/link.txt holds the linker flags for what was built;
-# without it (no cmake, a failed build) the player builds without vgmstream.
+# without it (no cmake, a failed build) Game Audio builds without vgmstream,
+# unless MMP_REQUIRE_VGMSTREAM is set (CI): then that stops the build, the
+# end of vgmstream's build log shown.
 #
-# On Windows (tools/windows.sh) MSVC builds it, linking the codec DLLs
+# On Windows (tools/windows.sh) MSVC builds it (the newest Visual Studio
+# cmake finds: CI's moved from 2022 to 2026), linking the codec DLLs
 # vgmstream ships in ext_libs/dll-x64 through import libraries made from
 # their .def files.
 
 VGM_SRC=vendor/vgmstream
 VGM_OUT=vendor/vgmstream-build
+
+# vgm_skip WHY: said, and the build goes on without vgmstream, unless it's
+# required (MMP_REQUIRE_VGMSTREAM): then it stops, with the build log's end.
+vgm_skip() {
+  pb_log "WARNING: $1"
+  if [[ -n ${MMP_REQUIRE_VGMSTREAM:-} ]]; then
+    if [[ -f $VGM_OUT.log ]]; then tail -n 60 "$VGM_OUT.log" >&2; fi
+    echo "vgmstream is required here (MMP_REQUIRE_VGMSTREAM)" >&2
+    exit 1
+  fi
+}
 
 # vgm_flag NAME -> ON/OFF, as vgmstream's CMake settled the option.
 vgm_flag() { sed -n "s/^$1:BOOL=//p" "$VGM_OUT/CMakeCache.txt" | head -1; }
@@ -49,7 +63,7 @@ build_vgmstream() {
   rm -rf "$VGM_OUT"
   mkdir -p "$VGM_OUT"
   if ! cm=$(vgm_cmake); then
-    pb_log "WARNING: cmake not found: building without vgmstream (game audio formats won't play)."
+    vgm_skip "cmake not found: building without vgmstream (game audio formats won't play)."
     return 0
   fi
   jobs=$(nproc 2>/dev/null || echo 4)
@@ -60,12 +74,12 @@ build_vgmstream() {
     # it would look for one installed and, finding none, build without FFmpeg. The
     # static C runtime (/MT), as Nim links Game Audio's DLL: CMake's default (/MD)
     # leaves the C runtime's imports unresolved there.
-    if ! vgm_run "configuring" 10 "$cm" -S "$VGM_SRC" -B "$VGM_OUT" -G "Visual Studio 17 2022" -A x64 "${common[@]}" \
+    if ! vgm_run "configuring" 10 "$cm" -S "$VGM_SRC" -B "$VGM_OUT" -A x64 "${common[@]}" \
            -DFFMPEG_PATH="$(cygpath -m "$PWD/$VGM_SRC/ext_includes/ffmpeg")" \
            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ||
        ! vgm_run "compiling" 40 "$cm" --build "$VGM_OUT" --config Release -j "$jobs" \
            --target libvgmstream libmpg123 libvorbis ffmpeg libcelt libspeex; then
-      pb_log "WARNING: vgmstream failed to build ($VGM_OUT.log): building without it."
+      vgm_skip "vgmstream failed to build ($VGM_OUT.log): building without it."
       return 0
     fi
     # Import libraries for the DLLs the player then ships beside itself.
@@ -78,7 +92,7 @@ build_vgmstream() {
     local gen=()
     command -v ninja >/dev/null 2>&1 && gen=(-G Ninja)
     if ! vgm_run "configuring" 10 "$cm" -S "$VGM_SRC" -B "$VGM_OUT" "${gen[@]}" -DCMAKE_BUILD_TYPE=Release "${common[@]}"; then
-      pb_log "WARNING: vgmstream failed to configure ($VGM_OUT.log): building without it."
+      vgm_skip "vgmstream failed to configure ($VGM_OUT.log): building without it."
       return 0
     fi
     local targets=(libvgmstream)
@@ -89,7 +103,7 @@ build_vgmstream() {
          vgm_run "compiling (no CELT)" 70 "$cm" --build "$VGM_OUT" -j "$jobs" --target libvgmstream; then
         pb_log "WARNING: vgmstream built without CELT (some FSB files won't play): see $VGM_OUT.log."
       else
-        pb_log "WARNING: vgmstream failed to build ($VGM_OUT.log): building without it."
+        vgm_skip "vgmstream failed to build ($VGM_OUT.log): building without it."
         return 0
       fi
     fi

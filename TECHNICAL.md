@@ -67,8 +67,10 @@ CMake leaves out a codec whose library is missing) and both CELT versions FSB
 files use, which its CMake downloads from xiph.org and builds. It's built
 again only when the pin or the script changes (`vendor/vgmstream-build/.stamp`).
 `link.txt` there holds the linker flags for what was built; without it (no
-cmake, a failed build, warned about) the player builds without vgmstream, and
-`-d:noVgmstream` leaves it out on purpose.
+cmake, a failed build, warned about) Game Audio builds without vgmstream, and
+`-d:noVgmstream` leaves it out on purpose. With `MMP_REQUIRE_VGMSTREAM` set (both
+CI workflows) a failed build stops the build instead, the end of vgmstream's
+build log shown: a release never ships Game Audio without it.
 
 ### Windows
 
@@ -115,7 +117,10 @@ FFmpeg build, CELT, speex), linked through import libraries made from their
 installed, it builds without FFmpeg (and the build asked for its `ffmpeg` target fails). It's
 built for the static C runtime (`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`, policy CMP0091),
 as Nim links: with CMake's default (`/MD`) the C runtime's imports are left unresolved.
-Tried on the laptop (2026-12-14): an ADX plays through `mmpplug://gameaudio/1`.
+No generator is named: cmake takes the newest Visual Studio it finds (CI's
+runner moved from 2022 to 2026, and a build naming "Visual Studio 17 2022"
+silently left vgmstream out). Tried on the laptop (2026-12-14): an ADX plays
+through `mmpplug://gameaudio/1`.
 
 The Run menu runs its command lines with Git for Windows' bash (set
 `MMP_BASH` to use another).

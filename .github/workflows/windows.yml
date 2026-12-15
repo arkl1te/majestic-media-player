@@ -28,8 +28,12 @@ jobs:
           nim-version: '2.2.x'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # vgmstream required: a failed build stops here (its log shown) rather
+      # than ship Game Audio without it, as the move to Visual Studio 2026 did.
       - name: Build
         run: tools/windows.sh build
+        env:
+          MMP_REQUIRE_VGMSTREAM: 1
 
       - name: Package
         id: pkg

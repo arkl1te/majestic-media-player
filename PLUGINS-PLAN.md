@@ -508,8 +508,11 @@ Done in sub-steps, each verified against the baseline and committed by the user:
   mpv's null audio output and checks the stream plays (3 s, 2 channels at 44.1 kHz, time
   going on). libmpv repinned (shinchiro deleted 20261005): 20261210, its licenses collected again
   (`tmp/libmpvlic`), mirrored in this repository's prerelease `libmpv-20261210`; built and run on
-  the laptop with it (plugins, game audio, a video). Left: the user makes the mirror release,
-  then pushes; both runs passing.
+  the laptop with it (plugins, game audio, a video). CI at 3af9cb6: both runs pass, the
+  AppImage's ADX plays on all four systems; but the Windows runner moved to Visual Studio 2026
+  and vgmstream, configured for "Visual Studio 17 2022", silently built without it. Now cmake
+  picks the newest Visual Studio (2022 on the laptop: built and run again), and
+  `MMP_REQUIRE_VGMSTREAM` (both workflows) makes such a failure stop CI. Left: that run passing.
 
 Until 2.6, a release built by CI has no Game Audio (the library isn't bundled yet): no release
 before then.

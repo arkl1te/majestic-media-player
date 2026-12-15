@@ -34,8 +34,11 @@ jobs:
       - name: Dependencies
         run: tools/appimage.sh deps
 
+      # vgmstream required: a failed build stops here, its log shown.
       - name: Build
         run: tools/appimage.sh build
+        env:
+          MMP_REQUIRE_VGMSTREAM: 1
 
       - name: Package
         id: pkg
