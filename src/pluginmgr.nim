@@ -16,9 +16,14 @@
 ## it then).
 ##
 ## Everything here runs on the main thread: curl fetches, polled
-## (pollCatalog, pollInstall), as the updater does. MMP_PLUGIN_INDEX,
-## MMP_GITHUB_API and MMP_GITHUB_RAW stand in for the index and GitHub's
-## addresses (test kits: file:// URLs).
+## (pollCatalog, pollInstall), as the updater does. Each lookup's HTTP status
+## is read from its headers: a release missing (404) isn't GitHub refusing
+## because its limit on lookups was reached (60 an hour for an address,
+## shared on networks behind one, and on CI's machines), which is said with
+## the time it ends. MMP_PLUGIN_INDEX, MMP_GITHUB_API and MMP_GITHUB_RAW stand
+## in for the index and GitHub's addresses (test kits: file:// URLs);
+## MMP_GITHUB_TOKEN, a GitHub token sent with GitHub's API lookups, raises
+## that limit (CI: the workflow's own).
 
 import std/[os, osproc, json, strutils, sequtils, times]
 import zippy/ziparchives
@@ -45,9 +50,9 @@ type
     looking*: bool       ## its release still being looked up
 
   Fetch = object
-    ## A curl at work, writing to `file`.
+    ## A curl at work, writing to `file`, its response's headers to `headers`.
     p: Process
-    file: string
+    file, headers: string
     what: string         ## "index", "release", "manifest"
     id: string
 
@@ -89,17 +94,35 @@ proc newerVersion*(a, b: string): bool =
 
 # --- fetching ---------------------------------------------------------------------
 
+proc tokenHeader(): string =
+  ## A file holding the Authorization header for MMP_GITHUB_TOKEN (readable
+  ## by the user alone: curl reads it with -H @file, so the token never shows
+  ## in the list of processes); "" without one.
+  let token = getEnv("MMP_GITHUB_TOKEN")
+  if token.len == 0: return
+  result = cacheDir() / "github-token.header"
+  try:
+    writeFile(result, "Authorization: Bearer " & token & "\n")
+    setFilePermissions(result, {fpUserRead, fpUserWrite})
+  except IOError, OSError: result = ""
+
 proc fetch(c: Catalog, what, id, url: string, api = false) =
-  ## curl fetching url into a file of its own, polled by pollCatalog.
+  ## curl fetching url into a file of its own, its headers into another,
+  ## polled by pollCatalog. No -f: the status is read from the headers.
   createDir(cacheDir())
   let file = cacheDir() / (what & "-" & (if id.len > 0: id else: "all") & ".json")
+  let headers = file & ".headers"
   removeFile(file)
-  var args = @["-fsSL", "--max-time", "20", "-o", file]
-  if api: args.add ["-H", "Accept: application/vnd.github+json"]
+  removeFile(headers)
+  var args = @["-sSL", "--max-time", "20", "-o", file, "-D", headers]
+  if api:
+    args.add ["-H", "Accept: application/vnd.github+json"]
+    let auth = tokenHeader()
+    if auth.len > 0: args.add ["-H", "@" & auth]
   args.add url
   try:
     let p = startProcess("curl", args = args, options = {poUsePath, poStdErrToStdOut, poDaemon})
-    c.fetches.add Fetch(p: p, file: file, what: what, id: id)
+    c.fetches.add Fetch(p: p, file: file, headers: headers, what: what, id: id)
   except OSError as e:
     if what == "index": c.error = "curl couldn't be run: " & e.msg
     else:
@@ -119,6 +142,35 @@ proc remote(c: Catalog, id: string): ptr Remote =
 
 proc readJson(file: string): JsonNode =
   try: parseFile(file) except CatchableError: nil
+
+type Status = object
+  code: int        ## the last response's (after redirects); 0: none (a file:// URL)
+  limited: bool    ## GitHub's limit on lookups reached
+  reset: float     ## when that ends (seconds since 1970; 0 unknown)
+
+proc readStatus(file: string): Status =
+  ## The HTTP status of a response from its headers (curl -D: one block per
+  ## response, redirects first).
+  let text = try: readFile(file) except IOError: ""
+  for line in text.splitLines:
+    let l = line.strip
+    if l.startsWith("HTTP/"):
+      result = Status()
+      let parts = l.splitWhitespace
+      if parts.len > 1: result.code = (try: parseInt(parts[1]) except ValueError: 0)
+    elif l.toLowerAscii.startsWith("x-ratelimit-remaining:"):
+      result.limited = l.split(':', 1)[1].strip == "0"
+    elif l.toLowerAscii.startsWith("x-ratelimit-reset:"):
+      result.reset = (try: parseFloat(l.split(':', 1)[1].strip) except ValueError: 0)
+  if result.code == 429: result.limited = true
+  if result.code notin [403, 429]: result.limited = false
+
+proc refusal(st: Status): string =
+  ## Why a lookup was refused: GitHub's limit (and when it ends), else the status.
+  if st.limited:
+    "GitHub's limit on lookups was reached" &
+      (if st.reset > 0: "; try again after " & fromUnix(st.reset.int64).local.format("HH:mm") else: "; try again later")
+  else: "HTTP " & $st.code
 
 proc onIndex(c: Catalog, j: JsonNode) =
   if j == nil or j{"plugins"}.kind != JArray:
@@ -177,23 +229,35 @@ proc pollCatalog*(c: Catalog): bool =
     f.p.close()
     c.fetches.delete(i)
     result = true
-    let j = if code == 0: readJson(f.file) else: nil
+    # curl failing (no network, a file:// URL with no file): its exit code;
+    # else the response's status: 200 (or none: a file), 404, or a refusal.
+    let st = if code == 0: readStatus(f.headers) else: Status()
+    let ok = code == 0 and st.code in [0, 200]
+    let j = if ok: readJson(f.file) else: nil
     removeFile(f.file)
+    removeFile(f.headers)
+    let why = if code != 0: "curl exit " & $code else: st.refusal
     case f.what
     of "index":
-      if code != 0: c.error = "The plugin index couldn't be reached (curl exit " & $code & ")"
-      else: c.onIndex(j)
+      if ok: c.onIndex(j)
+      elif code == 0 and st.code == 404: c.error = "The plugin index wasn't found (HTTP 404)"
+      elif st.limited: c.error = "The plugin index couldn't be looked up: " & why
+      else: c.error = "The plugin index couldn't be reached (" & why & ")"
     of "release":
       let r = c.remote(f.id)
       if r == nil: discard
-      elif code == 22: (r.note, r.looking) = ("No release yet", false)  # 404
-      elif code != 0: (r.note, r.looking) = ("Its release couldn't be reached (curl exit " & $code & ")", false)
-      else: c.onRelease(r, j)
+      elif ok: c.onRelease(r, j)
+      elif code == 0 and st.code == 404: (r.note, r.looking) = ("No release yet", false)
+      elif st.limited: (r.note, r.looking) = (why, false)
+      else: (r.note, r.looking) = ("Its release couldn't be reached (" & why & ")", false)
     of "manifest":
       let r = c.remote(f.id)
       if r == nil: discard
-      elif code != 0: (r.note, r.looking) = ("Its manifest couldn't be reached (curl exit " & $code & ")", false)
-      else: c.onManifest(r, j)
+      elif ok: c.onManifest(r, j)
+      elif st.limited: (r.note, r.looking) = (why, false)
+      else: (r.note, r.looking) = ("Its manifest couldn't be reached (" & why & ")", false)
+  # The token's header file, once nothing needs it: no secret left on disk.
+  if result and c.fetches.len == 0: removeFile(cacheDir() / "github-token.header")
 
 proc installable*(r: Remote): bool = not r.looking and r.note.len == 0 and r.version.len > 0
 
