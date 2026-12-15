@@ -58,6 +58,33 @@ of its own, its license files in its folder (licenses/), which say what it is
 built with (Game Audio: vgmstream). What they link from the system (Game Audio:
 mpg123, libvorbis, FFmpeg, speex) is among the Arch packages above.
 
+Nim and the Nim libraries inside majestic-media-player
+------------------------------------------------------
+Majestic Media Player is written in Nim, whose standard library and runtime are
+built into it: MIT (nim/Nim.txt). Source: https://github.com/nim-lang/Nim
+These libraries are built into it too, each at the commit given: MIT, each one's
+license in nim/<name>.txt.
+  bumpy    https://github.com/treeform/bumpy at dc9a3d6d15
+  chroma   https://github.com/treeform/chroma at 2381748f92
+  crunchy  https://github.com/guzba/crunchy at 98eb652698
+  flatty   https://github.com/treeform/flatty at 05d878b397
+  fluffy   https://github.com/treeform/fluffy at 2012906732
+  jsony    https://github.com/treeform/jsony at bb647e1ca2
+  nimsimd  https://github.com/guzba/nimsimd at 3f6b2668ff
+  opengl   https://github.com/nim-lang/opengl at 8e2e098f82
+  pixie    https://github.com/treeform/pixie at 5eda4949a3
+  shady    https://github.com/treeform/shady at f9ab26d946
+  silky    https://github.com/treeform/silky at b7f59fb767
+  urlly    https://github.com/treeform/urlly at 99784779f0
+  vmath    https://github.com/treeform/vmath at ddfcd73857
+  windy    https://github.com/treeform/windy at d3d92f5dec
+  ws       https://github.com/treeform/ws at cbb8f763b4
+  zippy    https://github.com/guzba/zippy at a99f6a7d8a
+(urlly is in the Windows build alone.)
+silky and fluffy declare the MIT License but ship no license file: theirs give
+the MIT text with the author their package names. silky, pixie and windy are
+built with small fixes of this project's (patches/ in its source).
+
 Fonts inside majestic-media-player
 ----------------------------------
 IBM Plex Sans and IBM Plex Mono, SIL Open Font License 1.1 (IBM-Plex-OFL.txt).

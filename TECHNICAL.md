@@ -91,6 +91,15 @@ license and where its source is; libopenmpt's license files come from its own
 package. Update it whenever a pinned URL in `tools/windows.sh` changes:
 libmpv-2.dll is GPLv3 (FFmpeg there is `--enable-gpl --enable-version3`), and
 the README offers its source, so the build it names must be the one shipped.
+`assets/licenses/nim/` holds the licenses of Nim (its standard library and
+runtime are in every program it compiles) and of each `deps.lock` library
+compiled into the player, its own LICENSE unchanged (silky and fluffy declare
+MIT without a file: the MIT text with their .nimble's author), listed in both
+license READMEs with their commits; both packages ship the folder. Which ones
+are compiled in: the modules Nim reads, `--hint:Processing:on
+--processing:filenames` (Linux and `nim check --os:windows`): 16 of the 20
+(not bitty, dx12, metal4, vk14; ws only on Linux, urlly only on Windows). A
+library added to or dropped from the build changes that folder and those lists.
 `assets/licenses/libmpv/` holds the license files of the 89 libraries in that
 libmpv build, collected once at the commits it was built from (`INDEX.txt`):
 collect them again for a new libmpv.

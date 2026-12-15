@@ -37,7 +37,8 @@ PLUGIN_DIR=/usr/share/$BIN/plugins
 # a desktop may have none of them) and the GPU drivers.
 RUNTIME_PKGS=(mpv libopenmpt taglib dbus libwebp ffmpeg curl mesa vulkan-radeon vulkan-intel
               vulkan-icd-loader intel-media-driver libglvnd)
-BUILD_PKGS=(base-devel git nim libx11 libxrandr file patchelf strace xorg-server-xvfb meson cmake)
+BUILD_PKGS=(base-devel git nim libx11 libxrandr file patchelf strace xorg-server-xvfb meson cmake
+            zip)  # the plugins' build.sh dist zips their release folders
 # Arch's libpipewire, rebuilt from the same version's source with
 # patches/pipewire.patch (upstream's 2aee8b4, in no release yet): without a
 # PipeWire to connect to (no sound server, as in CI's containers), mpv's
@@ -270,6 +271,7 @@ stage() {
   cp "$a/appimage/README.txt" "$dest/README.txt"
   cp "$a/IBM-Plex-OFL.txt" "$dest/"
   cp "$a/AVS-Nullsoft-BSD.txt" "$dest/"
+  cp -r "$a/nim" "$dest/"  # Nim and the Nim libraries built into the program
   cp "$ROOT/LICENSE" "$dest/Majestic-Media-Player.txt"
   cp -r "$a/appimage" "$dest/appimage"
   rm "$dest/appimage/README.txt"
