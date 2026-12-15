@@ -60,22 +60,22 @@ Dependencies are pinned in `deps.lock` and cloned by `tools/fetch_deps.sh`, so
 builds don't depend on whatever is in `~/.nimble`.
 
 The plugins are their own repositories (`arkl1te/majestic-gameaudio`,
-`arkl1te/majestic-modarchive`), each in `plugins/<id>` here, ignored by this one
-(`.gitignore`: `/plugins/*` but the test plugin, which stays tracked). `plugins.lock`
-pins the ones releases bundle (id, repository, commit); `tools/plugins.sh` clones a
-missing one at its pin (`fetch`), says how each folder stands (`status`: branch,
-commit, uncommitted changes; a warning when it's behind its pin, has no `build.sh`
-or has parted from it) and builds each with its own `build.sh` against this tree's
-`sdk/` (`build`, `dist`: its release folder, `plugins/<id>/dist/<id>`: library,
-manifest, the libraries it needs, its licenses). A local folder always wins over
-the pin, so work in progress is what's built, said so. `make` runs `fetch` and
-`status`, then a second make (the list read after the fetch) builds each plugin
-whose sources, `build.sh`, `deps.lock` or `sdk/` changed. Each plugin pins its own
-dependencies (`deps.lock` there: the player's `sdk/` at a commit, used when built
-on its own; vgmstream, zippy) and builds them itself: vgmstream's build, its
-codecs and Visual Studio's quirks are Game Audio's (its `tools/vgmstream.sh`);
-`MMP_REQUIRE_VGMSTREAM` (both CI workflows) goes on to it, so a failed vgmstream
-build stops the build: a release never ships Game Audio without it.
+`arkl1te/majestic-modarchive`), and no release of the player comes with them:
+people install them from View > Plugins..., the plugin manager (see Plugins),
+which reads `plugin-index.json` on main. To work on one, clone it into
+`plugins/<id>` here (ignored by this repository: `.gitignore`'s `/plugins/*`
+but the test plugin, which stays tracked): `make` builds each plugin folder with
+its own `build.sh` against this tree's `sdk/` (`tools/plugins.sh`: `status` says
+how each folder stands, branch, commit, uncommitted changes, or no `build.sh`;
+`build`; `dist`, its release folder and zip in `plugins/<id>/dist/`), a second
+make building each whose sources, `build.sh`, `deps.lock` or `sdk/` changed, and
+`make run` loads it from there (beside the binary comes first). Each plugin pins
+its own dependencies (`deps.lock` there: the player's `sdk/` at a commit, used
+when built on its own; vgmstream, zippy) and builds them itself: vgmstream's
+build, its codecs and Visual Studio's quirks are Game Audio's (its
+`tools/vgmstream.sh`). Each plugin's CI builds it on Linux and Windows and, on a
+`v*` tag, publishes the release the manager installs (its zips: library,
+manifest, the libraries it needs, its licenses).
 
 ### Windows
 
@@ -122,11 +122,14 @@ libmpv block, and a new mirror release.
 | `tools/windows.sh install` / `uninstall` | Same as `./install.sh` / `--uninstall` |
 | `tools/windows.sh stage DIR` | Copy what ships (exe, DLLs, `cpu\`, `licenses\`) into DIR |
 
-`tools/windows.sh build` builds the plugins with `tools/plugins.sh dist` (each its
-`build.sh`, MSVC; Game Audio's vgmstream with its codec DLLs, which go in its
-folder) and `stage` copies each release folder to `plugins\<id>\`, its licenses
-in it (`assets/licenses/README.txt` points there). Tried on the laptop
-(2026-12-14): an ADX plays through `mmpplug://gameaudio/1`.
+`tools/windows.sh build` builds the plugin folders being worked on with
+`tools/plugins.sh dist` (each its `build.sh`, MSVC), for `run`; `stage` leaves
+them out. A plugin installed from View > Plugins... goes to
+`%APPDATA%\majestic-media-player\plugins\<id>\`, with the DLLs it needs (Game
+Audio's vgmstream codecs), its licenses in it (`assets/licenses/README.txt`
+points there). Tried on the laptop (2026-12-15): installed from a fake index,
+an ADX plays through `mmpplug://gameaudio/1`; a removal and an update of a
+loaded plugin (its DLL in use) happen at the next start.
 
 The Run menu runs its command lines with Git for Windows' bash (set
 `MMP_BASH` to use another).
@@ -152,15 +155,16 @@ desktop may lack; the AppImage's `bin` comes first on its `PATH`. Programs the
 player starts from the system get the system's environment back
 (anylinux.so), not the AppImage's library paths.
 
-The plugins (plugins.lock's, built by `tools/plugins.sh dist`) are bundled too:
-`build` installs each release folder (licenses included) where `make install`
-would for `/usr` (`/usr/share/majestic-media-player/plugins/<id>/`), so the traced run finds
-them beside `/usr/bin`; `bundle` names their libraries to quick-sharun, for
-what they link to be bundled, then copies each plugin's folder to the
-AppDir's `share/majestic-media-player/plugins/` (not their copies among the
-libraries), where `pluginDirs` looks when running as an AppImage (its
-program's folder is no guide there: sharun's loader starts it). CI's test
-plays an ADX through Game Audio, both plugins on.
+No plugin comes in the AppImage (View > Plugins... installs them into the
+user's folder). A plugin's Linux library needs nothing from the system but the
+C library, so one installed later loads here as anywhere: Game Audio builds its
+codecs (mpg123, Ogg, Vorbis, speex, CELT, the parts of FFmpeg vgmstream uses)
+from pinned sources into its library, on an old glibc (its CI: Ubuntu 22.04),
+as foobar2000's vgmstream component carries its codec DLLs; a plugin linking
+the system's libraries would break whenever a distribution (or the AppImage's
+Arch snapshot) moved to other versions of them. CI's test installs Game Audio
+from the plugin index and its GitHub release with the AppImage's View >
+Plugins... and plays an ADX through it.
 
 One package's file is rebuilt: `tools/appimage.sh build` puts libpipewire,
 built from the same version's source (tag and commit pinned in the script)
@@ -203,7 +207,7 @@ it held, to commit.
 | Command | What it does |
 |---|---|
 | `tools/appimage.sh deps` | Install the pinned packages (the archive is slow: retried) |
-| `tools/appimage.sh build` | Compile, then install the binary to `/usr/bin` and the plugins to `/usr/share/majestic-media-player/plugins` for quick-sharun, and put the patched libpipewire over Arch's |
+| `tools/appimage.sh build` | Compile, then install the binary to `/usr/bin` for quick-sharun, and put the patched libpipewire over Arch's |
 | `tools/appimage.sh bundle NAME` | Make `NAME.AppImage` |
 | `tools/appimage.sh all [NAME]` | The three of them |
 | `tools/appimage.sh licenses [APPDIR]` | Rewrite `assets/licenses/appimage/` for the packages in APPDIR, or else those it would hold |
@@ -1410,7 +1414,9 @@ it held, to commit.
   `libtypes`, `libtypesclose`.
 
 - Run menu file lists (`cmdlines.nim`'s Run window section, `listSeed`, `execute`): a reference card whose content is `files` (Commands window: Reference > Files) is a list of files chosen on run, in the order the Run window's list gives them. The list: click, Ctrl+click and Shift+click select; dragging the selected files moves them (a line shows where, the list scrolls past its ends); with the list focused Up/Down/Home/End move (Shift selecting as they go), and as in the playlist Ctrl+Shift with them moves the selected files, Delete removes them, Ctrl+A selects all; Add... takes several files, a drop from a file manager (`pickWin.onFileDrop`, gathered like the main window's) goes in at the boundary under the pointer, a folder adding its media files in name order; Sort sorts by name, numbers by value (descending when sorted already; only the selection when two or more are selected). Rows show each file's length and picture size as shown (`MediaInfo.shownW`/`shownH`: rotation and pixel aspect applied), probed in the background before the playlist's (`probePickFiles`). A list starts with the playlist's selection when two or more files are selected (a link: its saved file, else left out), else the files it last ran with that still exist, else the file playing. Picks hold a list as its paths, a line each (paths with line breaks are left out). Pass as (`CmdPart.list`): `args`, a bash array expanded as `"${name[@]}"`; `ffconcat` (ffmpeg's concat demuxer script, `'\''` for a quote) or `lines`, a file `execute` writes to the temp folder, deleted when the run ends (`RunEntry.temps`). Run is refused with an empty list, and when a path card names one of the listed files (`sameFile` too): `ffmpeg -y` would write over a file it's still reading.
-- Plugins (`plugins.nim`, View > Plugins..., `showPlugins`, `renderPlugins`): each a library of its own (see Plugin libraries), each turned on or off by id in the config (`Config.plugins`; not there: `PluginInfo.onByDefault`). A plugin sees the player through `hostapi.nim` alone (PLUGINS-PLAN.md): it gets a `Host` bound to its id (majestic.nim's `newHost`: verbs and copies of the player's state, never its objects: OSD, the player's state and where it plays from, the Default playlist, files moved or retagged, libraries, ReplayGain analyses run after the user's own (`pluginRg`, `pluginReplayGain`), its settings (`Config.pluginSettings[id]`; older versions' keys of the config read once with `legacySetting`), one-shot timers) and gives a `Plugin` (made by `loadPlugins`), every proc optional and called only while it's on (`pluginsOn`): `runMenu` fills its submenu of Run (after Commands...), `videoMenu` and `playlistMenu` add contextual (purple) items on top of the video's, the playlist's and the Library's files' menus (described as `PluginMenu`s, made the player's own by `addPluginMenu`), `next` may take on Next (`navigateLocal`, after the queue), the playing playlist's end (`afterEof`, before After Playback) and the file playing being deleted (`leaveFiles`), `takeLinks` acts on the links opened, added or dropped that are its own (`openPaths`, `addToPlaylist`, and `dropFiles` before it looks where: video, playlist rows, tabs), the rest opened as usual, `playbackChanged` runs as the entry playing, the playlist it plays from, or playing / paused / stopped change (`playSig`), `scriptStep` takes the test script's steps it knows (any plugin, on or off), `tick` runs every iteration (no plugin uses it: timers instead), `turnedOn` and `turnedOff` as it's turned on or off (its timers dropped first). The file procs `owns`, `deleteOwned`, `deleteNote` and `locate` are called on or off, its files staying its own: ModArchive Music's songs are deleted for good, not trashed (`trashTick`), the delete question says so (`askTrash`), and the Library's cursor goes to one playing as it shows. `tickPlugins` runs every iteration: playback compared, the analyses polled, the timers due run. A plugin may give a `decoder` (hostapi's `Decoder`: formats it plays, as float frames): `loadPlugins` registers it (`decoders.register`) and turns it on or off with the plugin, as `togglePlugin` does later, the Library walking its folders again (`configure`, for the types gained or lost). Game Audio (`plugins/gameaudio/plugin.nim`) is a decoder alone; the file playing plays on as it opened, the next one (the gapless queue included) opens as the plugin now says. Its page in Options (`options`, see Options pages) holds its loop settings, applied on `settingsChanged`; its script command `vgmdump` prints the file playing as a decoder's stream or not. Script command `plugtoggle <id>` turns one on or off as its checkbox does.
+- The plugin interface's history (`pluginload.ApiPlayers`): each interface, the first player release with it, and a fingerprint of `sdk/` (FNV-1a of its files, CRLF read as LF). The player's build stops when `sdk/` no longer matches the current interface's fingerprint, so the interface can't change unrecorded: a change breaking plugins built before it bumps the interface (`ApiMinor`, `MMP_API_MINOR`) and adds a line; one that doesn't puts the new fingerprint in the line. The build also checks the lines go up (one interface per release). On the plugin side, `exportPlugin` stops a plugin's build when its manifest.json (beside the file calling it, or a folder up) names another interface than the SDK's (`mmpsdk.checkManifest`): what the index and the installer read is what the library loads as.
+- The plugin manager (View > Plugins...: `plugins.nim` draws, `pluginmgr.nim` fetches and installs, majestic.nim's `showPlugins`, `pluginRows`, `pluginsAct`, `pollPluginJobs`): a table (resizable window) of every plugin, grouped Active (loaded and on), Installed (off, or one the player can't use or load, why said) and Available (in the index, not installed), each group by name, its columns resized by dragging their header edges (double-click: fit; config `pluginColumnWidths`); Required shows the player releases the row's newest version loads in (`pluginload.playersFor`: the interface its manifest names, against `ApiPlayers`, each interface's first release: "≥ 0.28.0", "≥ 0.28.0 < 0.30.0" once a later interface exists, "> " this player's version for a newer interface, "None" for one no release had; red when this player can't load it); a row's checkbox (or its group's, or the header's) ticks it for the buttons: Install (or Update: those not installed, or with a newer compatible release), Enable/Disable (each ticked one turned the other way, `togglePlugin`), Remove (only those in the user's plugins folder). Install and Remove ask first, in the window, Install naming each plugin's version and GitHub repository (they run with the player's rights). The index is `plugin-index.json` on main (id, name, description, repository), looked up as the window opens (again after ten minutes, or Refresh), then each plugin's latest release (`releases/latest`: its `-linux-x86_64.zip` or `-windows-x64.zip`, the `sha256` digest GitHub publishes for it) and its manifest at the release's tag (the interface it needs): one without a release, a build for this system, a checksum, or built for another interface is listed with why and isn't installable. All by curl, polled (`pollCatalog`, `pollInstall`), as the updater does; `MMP_PLUGIN_INDEX`, `MMP_GITHUB_API`, `MMP_GITHUB_RAW` stand in for the addresses (kits: file:// URLs, `tmp/plugbase/pmsrv`, `tmp/winplug/pmtest.ps1`). Installing downloads each zip (one at a time), checks its SHA-256 (crunchy), unpacks it (zippy) beside the folder as `<id>.tmp`, checks its manifest (id, interface), and puts it in the user's plugins folder (`pluginload.userPluginDir`): a plugin new to this run is in place at once and loaded (`loadOnePlugin`, turned on); one the player has loaded (every one found as it started, on or off) can't be swapped while it runs, so its update waits as `<id>.new/` and a removal as an `<id>.remove` file, `applyStaged` carrying them out as the player starts, before it looks for plugins (`isStaged` folders are never taken for plugins); Restart to finish says what waits, Restart Now restarts as an update does (state brought back). Removing turns a loaded plugin off at once; its settings stay. Script commands `pmdump`, `pmcheck <id>`, `pmaction install|toggle|remove|refresh|restart|close`, `pmconfirm yes|cancel`.
+- Plugins (`plugins.nim`): each a library of its own (see Plugin libraries), each turned on or off by id in the config (`Config.plugins`; not there: `PluginInfo.onByDefault`). A plugin sees the player through `hostapi.nim` alone (PLUGINS-PLAN.md): it gets a `Host` bound to its id (majestic.nim's `newHost`: verbs and copies of the player's state, never its objects: OSD, the player's state and where it plays from, the Default playlist, files moved or retagged, libraries, ReplayGain analyses run after the user's own (`pluginRg`, `pluginReplayGain`), its settings (`Config.pluginSettings[id]`; older versions' keys of the config read once with `legacySetting`), one-shot timers) and gives a `Plugin` (made by `loadPlugins`), every proc optional and called only while it's on (`pluginsOn`): `runMenu` fills its submenu of Run (after Commands...), `videoMenu` and `playlistMenu` add contextual (purple) items on top of the video's, the playlist's and the Library's files' menus (described as `PluginMenu`s, made the player's own by `addPluginMenu`), `next` may take on Next (`navigateLocal`, after the queue), the playing playlist's end (`afterEof`, before After Playback) and the file playing being deleted (`leaveFiles`), `takeLinks` acts on the links opened, added or dropped that are its own (`openPaths`, `addToPlaylist`, and `dropFiles` before it looks where: video, playlist rows, tabs), the rest opened as usual, `playbackChanged` runs as the entry playing, the playlist it plays from, or playing / paused / stopped change (`playSig`), `scriptStep` takes the test script's steps it knows (any plugin, on or off), `tick` runs every iteration (no plugin uses it: timers instead), `turnedOn` and `turnedOff` as it's turned on or off (its timers dropped first). The file procs `owns`, `deleteOwned`, `deleteNote` and `locate` are called on or off, its files staying its own: ModArchive Music's songs are deleted for good, not trashed (`trashTick`), the delete question says so (`askTrash`), and the Library's cursor goes to one playing as it shows. `tickPlugins` runs every iteration: playback compared, the analyses polled, the timers due run. A plugin may give a `decoder` (hostapi's `Decoder`: formats it plays, as float frames): `loadPlugins` registers it (`decoders.register`) and turns it on or off with the plugin, as `togglePlugin` does later, the Library walking its folders again (`configure`, for the types gained or lost). Game Audio (`plugins/gameaudio/plugin.nim`) is a decoder alone; the file playing plays on as it opened, the next one (the gapless queue included) opens as the plugin now says. Its page in Options (`options`, see Options pages) holds its loop settings, applied on `settingsChanged`; its script command `vgmdump` prints the file playing as a decoder's stream or not. Script command `plugtoggle <id>` turns one on or off as Enable/Disable does.
 - Plugin libraries (`sdk/`, `src/pluginload.nim`, `plugins/<id>/`): a plugin can be a library of
   its own (`plugins/<id>/<id>.so`, `.dll` on Windows) talking to the player through the plugin
   interface, `sdk/mmp_plugin.h` (interface 0.1: under 1.0 only the same minor loads, `compatible`).
@@ -1436,22 +1442,19 @@ it held, to commit.
   and Nim 2.2.12 writes none for an importc `NimMain`. Loaded once, never unloaded (`dlopen` local; on Windows `LoadLibraryExW`,
   `openLibrary`: a path in any script, the plugin's own folder searched for its DLLs, Game
   Audio's vgmstream codecs there), from the first of
-  `MMP_PLUGINS` (the kits); the installation's own: `plugins/` beside the binary, make install's
-  `<prefix>/share/majestic-media-player/plugins/` beside a `<prefix>/bin`, an AppImage's
-  `$APPDIR/share/majestic-media-player/plugins/`; then the user's data folder
-  (`~/.local/share/majestic-media-player/plugins/`, where `make install` puts them by default):
-  `pluginDirs`. An update (Help > Check for Updates) brings the release's plugins, an older
-  player's being built for its interface: the AppImage holds them; on Windows each file of
-  `plugins\<id>\` is replaced (a loaded one moved aside as `.old`, removed next start); a
-  source build under a `bin` folder runs make install, which installs them, else
-  `updater.replacePlugins` copies the built ones beside the binary.
+  `MMP_PLUGINS` (the kits); `plugins/` beside the binary (a source tree's plugins being worked
+  on), make install's `<prefix>/share/majestic-media-player/plugins/` beside a `<prefix>/bin`;
+  then the user's plugins folder (`userPluginDir`: `~/.local/share/majestic-media-player/plugins/`,
+  `%APPDATA%\majestic-media-player\plugins\` on Windows; View > Plugins... installs there, and
+  `make install` too with its default prefix): `pluginDirs`. No release comes with plugins, so
+  an update (Help > Check for Updates) leaves them alone; one built for an older interface is
+  then listed in View > Plugins... with why, its update offered once its release is rebuilt.
   Each plugin's folder holds its `manifest.json` (id, name, description, adds,
-  version, `api`, onByDefault, `order`, `library` per OS): `discoverPlugins` reads them (the
-  first found for an id), leaving out one without its library or built for another interface
-  before loading anything; `plugins.findPlugins` makes them the list (`Plugins`, in `order`:
-  ModArchive Music 10, Game Audio 20), the Plugins window's and `loadPlugins`'. Game Audio's takes ~0.5 ms to load beside mpv's libraries. On Windows `tools/windows.sh build`
-  makes `plugins\<id>\<id>.dll` (MSVC; vgmstream's codec DLLs into `plugins\gameaudio\`), and `stage`
-  copies each plugin's folder into the release.
+  version, `api`, onByDefault, `order`, `library` per OS): `findAllPlugins` reads them (for an
+  id, the first the player can use; one it can't, with why, only when none can), and
+  `discoverPlugins` keeps those it can; `plugins.findPlugins` makes them the lists (`Plugins`,
+  in `order`: ModArchive Music 10, Game Audio 20; `Unusable`, for the manager), `loadPlugins`'.
+  Game Audio's takes ~0.5 ms to load beside mpv's libraries.
   `tmp/plugbase/bytes` (`newlib`) checks its streams byte for byte through the library.
   Safety nets: every hook is timed, one taking 50 ms or more (`SlowHook`) said in the Run Log
   under Plugins (`pluginNote`: one note entry, `RunEntry.note`, shown or not), as is an
@@ -1487,7 +1490,8 @@ it held, to commit.
 | `src/modstream.nim` | A module played through libopenmpt as a WAV stream mpv reads, for pitch shift and unstretched samples |
 | `src/midistream.nim`, `src/fluidsynth.nim` | MIDI files played through FluidSynth as a WAV stream mpv reads; the SoundFont lookup |
 | `src/wsaud.nim` | Westwood .aud: IMA ADPCM decoded from the start into a WAV stream mpv reads (seeks at full loudness), true lengths |
-| `plugins.lock`, `tools/plugins.sh` | The plugins releases bundle, pinned; cloning, status and building them (each by its own `build.sh`) |
+| `src/pluginmgr.nim`, `plugin-index.json` | The plugin manager's side of the web and the disk: the index, each plugin's latest release, installing (checked, unpacked), removing, what waits for the next start; the index itself |
+| `tools/plugins.sh` | Plugin folders being worked on: status, building them (each by its own `build.sh`) |
 | `plugins/gameaudio/src/` (`vgm.nim`, `vgmexts.nim`, `plugin.nim`, `lib.nim`; its own repository, majestic-gameaudio) | Game Audio: vgmstream bound as a decoder (open, render, seek, close, probe), looped and faded; its extensions; the plugin |
 | `plugins/testplug/src/` | The test kits' plugin library (built by the kits alone): two commands, to test plugin commands |
 | `src/decoders.nim` | The plugins' decoders: their extensions and kinds, on or off by plugin, songs of a file as `<file>#<n>` entries, what's known of a song (cached) |

@@ -200,21 +200,6 @@ proc replaceFile(src, dest: string) =
     setFilePermissions(dest & ".new", getFilePermissions(src))
     moveFile(dest & ".new", dest)
 
-proc replacePlugins(src, dest: string) =
-  ## The release's plugins (src/plugins/<id>/: its manifest and library, the
-  ## libraries it needs) in place of those beside the program, which an older
-  ## player's are: built for its interface, they'd be left out. Only those
-  ## built (a source build's folders hold their sources too).
-  for kind, d in walkDir(src / "plugins"):
-    let id = d.extractFilename
-    if kind != pcDir or not fileExists(d / "manifest.json") or
-       not fileExists(d / id.addFileExt(when defined(windows): "dll" else: "so")):
-      continue
-    createDir(dest / "plugins" / id)
-    for kind, f in walkDir(d):
-      if kind == pcFile and f.splitFile.ext in [".json", ".dll", ".so"]:
-        replaceFile(f, dest / "plugins" / id / f.extractFilename)
-
 proc install(j: UpJob) =
   ## The built or unpacked release in place of the running program. Under a
   ## bin folder (make install's), make install again, for the launcher entry
@@ -235,7 +220,6 @@ proc install(j: UpJob) =
         createDir(exe.parentDir / "cpu")
         for f in walkFiles(dir / "cpu" / "*.dll"):
           replaceFile(f, exe.parentDir / "cpu" / f.extractFilename)
-      replacePlugins(dir, exe.parentDir)
       replaceFile(dir / "majestic-media-player.exe", exe)
       removeDir(workDir() / "release")
       j.code = 0
@@ -247,7 +231,6 @@ proc install(j: UpJob) =
         j.run(upInstall, "make", ["--no-print-directory", "install",
           "PREFIX=" & exe.parentDir.parentDir], srcDir())
       else:
-        replacePlugins(srcDir(), exe.parentDir)
         replaceFile(built, exe)
         j.code = 0
   except OSError, IOError:
@@ -320,10 +303,8 @@ proc lastLine*(j: UpJob): string =
 proc removeOld*() =
   ## What an update moved aside on Windows, no longer running.
   when defined(windows):
-    var dirs = @[exePath.parentDir, exePath.parentDir / "cpu"]
-    for d in walkDirs(exePath.parentDir / "plugins" / "*"): dirs.add d
-    for d in dirs:
-      for f in walkFiles(d / "*.old"):
+    for pattern in ["*.old", "cpu" / "*.old"]:
+      for f in walkFiles(exePath.parentDir / pattern):
         try: removeFile(f)
         except OSError: discard
 

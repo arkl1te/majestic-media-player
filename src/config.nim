@@ -128,6 +128,7 @@ type
     playlistGroupPatterns*: seq[string] = @[DefaultGroupPattern]  # kept for the Grouping pattern's dropdown, each one an item of the playlist header's Groups menu
     showRunLog*: bool = false
     plugins*: Table[string, bool]  # View > Plugins...: on or off by plugin id; not there: its default
+    pluginColumnWidths*: Table[string, float]  # View > Plugins...' columns resized by hand, by column
     pluginSettings*: Table[string, JsonNode]  # each plugin's own settings (an object), by plugin id
     showSubEditor*: bool = false
     subEditorHeight*: float = 300  # pixels, changed by dragging its bottom edge

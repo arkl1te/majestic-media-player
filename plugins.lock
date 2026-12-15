@@ -1,6 +1,0 @@
-# id url commit: the plugins the player's releases bundle, each its own repository,
-# cloned into plugins/<id> at that commit when missing (tools/plugins.sh fetch). A
-# plugin folder already there is built as it is (tools/plugins.sh status says how it
-# stands against its pin).
-gameaudio  https://github.com/arkl1te/majestic-gameaudio  3a516b6aef31bb891ccf0b9647808453bff32753
-modarchive https://github.com/arkl1te/majestic-modarchive b974fe337e4482a8b3ce5aaf72c75ee2cf0b89d9

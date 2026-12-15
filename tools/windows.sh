@@ -13,11 +13,9 @@
 # and libopenmpt, which the tracker chart reads modules with (mpv has its own
 # copy built in, which nothing else can call). Their licenses go in licenses\
 # (assets/licenses/README.txt): keep it in step when changing a pinned version.
-# The plugins, each its own repository in plugins/<id> (plugins.lock: cloned
-# at their pins when missing), are built by their own build.sh (tools/plugins.sh
-# dist), each into its release folder, plugins/<id>/dist/<id>: its DLL, its
-# manifest, the DLLs it needs (Game Audio's vgmstream codecs; the player looks
-# for a plugin's own DLLs in its folder) and its licenses; stage copies those.
+# Plugins being worked on (each its own repository cloned into plugins/<id>)
+# are built by their own build.sh (tools/plugins.sh dist), so `run` loads them;
+# none ships with the player: people install them from View > Plugins...
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/progress.sh
@@ -137,7 +135,8 @@ build() {
   ./tools/build.sh nim c --cc:vcc "${res[@]}" "$@" -o:"$BIN" src/majestic.nim
   cp "$LIBMPV_DIR/libmpv-2.dll" .
   cp "${OPENMPT_DLLS[@]/#/$OPENMPT_DIR/}" .
-  # The plugins, each by its own build.sh, into its release folder.
+  # Plugins being worked on, each by its own build.sh (never shipped: stage
+  # leaves them out).
   ./tools/plugins.sh dist
   mkdir -p cpu
   cp "${MESA_DLLS[@]/#/$MESA_DIR/}" cpu/
@@ -148,13 +147,6 @@ stage() {
   local dest=${1:?usage: tools/windows.sh stage DIR}
   mkdir -p "$dest/cpu" "$dest/licenses/libopenmpt"
   cp "$BIN" libmpv-2.dll "${OPENMPT_DLLS[@]}" "$dest/"
-  # Each plugin's release folder: its DLL, its manifest, its own DLLs, its licenses.
-  local d
-  for d in plugins/*/dist/*/; do
-    [[ -d $d ]] || continue  # none built
-    mkdir -p "$dest/plugins"
-    cp -r "${d%/}" "$dest/plugins/"
-  done
   cp cpu/* "$dest/cpu/"
   cp -r assets/licenses/* "$dest/licenses/"
   # The AppImage's (tools/appimage.sh).

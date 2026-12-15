@@ -26,19 +26,17 @@ ARCH_DATE=2026/11/02
 QUICK_SHARUN_URL=https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/2176169d9e7d7ff011f56748ef79a061a0663670/useful-tools/quick-sharun.sh
 QUICK_SHARUN_SHA256=b8c62cec6d1351206e5edb6c273c6e5ca723196465581ffca500ee7ce37e43a4
 BIN=majestic-media-player
-# The plugins it bundles (plugins.lock's, cloned and built by tools/plugins.sh:
-# each its release folder, licenses included), where make install puts them
-# for a prefix of /usr: the program finds them there beside /usr/bin as it's
-# traced, and in the AppImage under its APPDIR's share/ (pluginDirs).
-PLUGIN_DIR=/usr/share/$BIN/plugins
+# No plugin comes in the AppImage: people install them from View > Plugins...
+# into their own folder. A plugin's Linux library carries what it needs but the
+# C library (Game Audio builds its codecs into it, on an old glibc), so it loads
+# here as on any system.
 # What runs inside the AppImage: the player's libraries (libmpv and what it
 # links; libopenmpt, libtag_c, libdbus and libwebpdemux, loaded at run time), the programs it starts
 # (ffprobe for Properties, ffmpeg to save clips, curl for links and updates;
 # a desktop may have none of them) and the GPU drivers.
 RUNTIME_PKGS=(mpv libopenmpt taglib dbus libwebp ffmpeg curl mesa vulkan-radeon vulkan-intel
               vulkan-icd-loader intel-media-driver libglvnd)
-BUILD_PKGS=(base-devel git nim libx11 libxrandr file patchelf strace xorg-server-xvfb meson cmake
-            zip)  # the plugins' build.sh dist zips their release folders
+BUILD_PKGS=(base-devel git nim libx11 libxrandr file patchelf strace xorg-server-xvfb meson cmake)
 # Arch's libpipewire, rebuilt from the same version's source with
 # patches/pipewire.patch (upstream's 2aee8b4, in no release yet): without a
 # PipeWire to connect to (no sound server, as in CI's containers), mpv's
@@ -74,12 +72,6 @@ build() {
   make --no-print-directory
   # quick-sharun deploys from where a package would install it.
   install -Dm755 "$BIN" /usr/bin/"$BIN"
-  ./tools/plugins.sh dist
-  local d
-  mkdir -p "$PLUGIN_DIR"
-  for d in plugins/*/dist/*/; do
-    [[ -d $d ]] && cp -r "${d%/}" "$PLUGIN_DIR/"
-  done
   patch_pipewire
 }
 
@@ -151,7 +143,6 @@ bundled_pkgs() {
 linked_pkgs() {
   local files=() f
   files+=(/usr/bin/{"$BIN",ffmpeg,ffprobe,curl} /usr/lib/{libopenmpt.so.0,libtag_c.so.2,libdbus-1.so.3,libfontconfig.so.1,libwebpdemux.so.2})
-  for f in "$PLUGIN_DIR"/*/*.so; do [[ -e $f ]] && files+=("$f"); done
   for f in /usr/lib/dri/*.so /usr/lib/gbm/*.so /usr/lib/libvulkan_*.so /usr/lib/libgallium*.so \
            /usr/lib/lib{EGL,GLX}_mesa.so.0 /usr/lib/lib{GL,EGL,GLX,OpenGL,vulkan}.so.1 \
            /usr/lib/pipewire-0.3/*.so /usr/lib/spa-0.2/*/*.so /usr/lib/pulseaudio/*.so; do
@@ -301,19 +292,9 @@ bundle() {
     # Run for a few seconds to see what it loads at run time, besides
     # what's named here.
     export STRACE_BINARY=$BIN
-    # The plugins' libraries named too, for what they link to be bundled.
-    local p plugin_libs=()
-    for p in "$PLUGIN_DIR"/*/*.so; do [[ -e $p ]] && plugin_libs+=("$p"); done
     ./quick-sharun /usr/bin/"$BIN" /usr/bin/ffmpeg /usr/bin/ffprobe /usr/bin/curl \
       /usr/lib/libopenmpt.so.0 /usr/lib/libtag_c.so.2 /usr/lib/libdbus-1.so.3 /usr/lib/libfontconfig.so.1 \
-      /usr/lib/libwebpdemux.so.2 "${plugin_libs[@]}"
-    # Each plugin's folder where the program looks for it, not their copies
-    # among the libraries (what they link stays there: the loader finds it).
-    mkdir -p "$APPDIR/share/$BIN/plugins"
-    for p in "${plugin_libs[@]}"; do
-      cp -r "$(dirname "$p")" "$APPDIR/share/$BIN/plugins/"
-      rm -f "$APPDIR/lib/${p##*/}" "$APPDIR/shared/lib/${p##*/}"
-    done
+      /usr/lib/libwebpdemux.so.2
     # The player's own updater (Help > Check for Updates) replaces the
     # AppImage, so no update information: tools reading it would look for
     # .zsync files the releases don't have.

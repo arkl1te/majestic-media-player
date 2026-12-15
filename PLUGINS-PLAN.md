@@ -264,6 +264,9 @@ Three separate numbers; none forces another:
   Prefer adding (`osdTimed` next to `osd`, old one deprecated); collect removals into a rare major
   bump.
 - Change the interface number **in the same edit as the break** (it's what the loader checks).
+  Add the new interface to `ApiPlayers` (`src/pluginload.nim`) with the player release it goes out
+  in and the fingerprint the build prints: View > Plugins...' Required column reads it. The build
+  stops on any `sdk/` change until that line, or the current one's fingerprint, says what it was.
   Several breaks between two player releases = one bump. This is separate from the "bump the
   player's version only after a tag" rule, which stays.
 - While the interface is 0.x, a later player that breaks it makes released plugins incompatible
@@ -619,6 +622,39 @@ commit, or have the release build use cached, pinned plugin zips (the rule says 
 come from committed `assets/licenses`, never fetched per build).
 
 ### Phase 4: Plugins window as a manager
+
+Decided 2026-12-15 (the user): **no plugin ships with the player**; every plugin is installed
+from View > Plugins..., a manager reading an index of plugins, each in its own repository, and
+downloading and installing from there. The window: a table like Visualizers..., checkboxes for
+batch actions (Install, Enable/Disable, Remove), always grouped Active, Installed (disabled),
+Available. Index in the player repo (`plugin-index.json`, read from main); installs confirmed per
+batch, naming each plugin's repository; checksums from GitHub's release digests. This undoes the
+bundling of 2.6 and Phase 3 (`plugins.lock`, the release builds' plugin folders, the updater
+copying plugins): gone.
+
+Done 2026-12-15 (uncommitted until the user commits): `src/pluginmgr.nim` (index, releases,
+install, remove, staged `<id>.new` / `<id>.remove` applied at start), the window
+(`plugins.nim`), wiring (majestic.nim: rows, actions, a new plugin loaded at once, Restart Now),
+`plugin-index.json`, `pluginload` (`userPluginDir`, `findAllPlugins` with why, staged folders
+skipped), releases without plugins (AppImage keeps Game Audio's system libraries), CI test:
+install Game Audio from the real index and play an ADX. Checked: unit test
+(`tmp/plugbase/unit/pm`), Linux nested KWin end to end (`tmp/plugbase/pmsrv/run-pm.sh`: install,
+toggle, play, remove staged, restart, update staged, restart), Windows on the laptop
+(`tmp/winplug/pmtest.ps1`, DLL in use: staged), baseline suite.
+
+Left:
+- The plugins' first releases (`v0.1.0` tags: their CI publishes the zips the manager installs);
+  until then the index lists them as "No release yet", and the player's Linux CI test fails.
+- Linux drift, solved 2026-12-15 the foobar2000 way (its vgmstream component carries its codec
+  DLLs): Game Audio's Linux library builds every codec into itself from pinned sources
+  (vgmstream's static mode, `patches/vgmstream.patch`: PIC, FFmpeg LGPL without `--enable-gpl`,
+  Xiph's GitHub mirrors) on Ubuntu 22.04 (glibc 2.35), needing only the C library. Checked:
+  built in `tmp/u2204` (rootless Ubuntu 22.04), FFmpeg reports LGPL 2.1+, decoded output
+  identical to the system-linked build but Vorbis (float rounding, -132 dBFS), plays in the
+  AppImage. The AppImage no longer carries Game Audio's libraries. Needs committing in
+  majestic-gameaudio before its v0.1.0 tag.
+- From the first list below: license per plugin, Install from file..., Open plugins folder,
+  update checks without opening the window, plugin order and decoder conflicts, SDK docs.
 
 Claude:
 

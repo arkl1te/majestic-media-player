@@ -6,8 +6,8 @@
 ## Everything here runs on the main thread but the decoder's procs, which
 ## go straight from the library to the decoder registry, untouched.
 
-import std/[json, tables, strutils, os, algorithm, monotimes, times]
-when not defined(windows): import std/dynlib, appimage
+import std/[json, tables, strutils, os, algorithm, monotimes, times, sequtils]
+when not defined(windows): import std/dynlib
 import hostapi, mmpabi
 import crashlog
 
@@ -175,25 +175,134 @@ proc addMenu(l: Loaded, m: PluginMenu, items: JsonNode) =
 
 # --- loading ----------------------------------------------------------------------
 
+const ApiVersion* = $ApiMajor & "." & $ApiMinor
+  ## This player's plugin interface, as manifests name it ("0.1")
+
+proc apiCompatible*(api: string): bool =
+  ## Whether a plugin built for interface `api` ("major.minor") loads here.
+  let v = api.split('.')
+  if v.len != 2: return false
+  let (major, minor) = try: (parseInt(v[0]), parseInt(v[1])) except ValueError: return false
+  major >= 0 and minor >= 0 and compatible(major.uint32, minor.uint32)
+
+# --- which players load which plugins ------------------------------------------------
+
+const
+  PlayerVersion = staticRead("../VERSION").strip
+  SdkFiles = ["mmp_plugin.h", "mmpabi.nim", "hostapi.nim", "mmpsdk.nim", "exports.map"]
+    ## the plugin interface: what a plugin is built with (sdk/)
+  ApiPlayers = [
+    # (interface, the first player release with it, sdk/'s fingerprint there)
+    ("0.1", "0.28.0", "42466f43bf96be20"),
+  ]
+    ## Each plugin interface and the first player release offering it: which
+    ## players a plugin built for one loads in (View > Plugins...' Required).
+    ## The build stops when sdk/ no longer matches the current interface's
+    ## fingerprint: a change that breaks plugins built before it takes an
+    ## interface bump (ApiMinor, MMP_API_MINOR) and a line here naming the
+    ## release it goes out in; one that doesn't, the new fingerprint in place
+    ## of the old.
+
+proc sdkFingerprint(): string {.compileTime.} =
+  ## FNV-1a (64 bits) of every sdk/ file, line endings as LF (a Windows
+  ## checkout's CRLF changes nothing).
+  var h = 0xcbf29ce484222325'u64
+  for f in SdkFiles:
+    for c in (f & "\0" & staticRead("../sdk/" & f).replace("\r\n", "\n") & "\0"):
+      h = (h xor c.uint64) * 0x100000001b3'u64
+  h.toHex.toLowerAscii
+
+proc apiParts(api: string): (int, int) =
+  ## "major.minor" as numbers; (-1, -1) when it isn't one.
+  let v = api.split('.')
+  if v.len != 2: return (-1, -1)
+  try: (parseInt(v[0]), parseInt(v[1])) except ValueError: (-1, -1)
+
+proc versionLater(a, b: string): bool =
+  ## Whether release a ("0.29.0") came after b.
+  let (x, y) = (a.split('.'), b.split('.'))
+  for i in 0 ..< max(x.len, y.len):
+    let p = (if i < x.len: (try: parseInt(x[i]) except ValueError: -1) else: 0)
+    let q = (if i < y.len: (try: parseInt(y[i]) except ValueError: -1) else: 0)
+    if p != q: return p > q
+
+proc loads(player, plugin: (int, int)): bool =
+  ## Whether a player with interface `player` loads a plugin built for
+  ## `plugin` (mmpabi.compatible, for any player).
+  player[0] == plugin[0] and plugin[1] >= 0 and
+    (if plugin[0] == 0: plugin[1] == player[1] else: plugin[1] <= player[1])
+
+static:
+  const fp = sdkFingerprint()
+  var line = -1
+  for i, (api, player, _) in ApiPlayers:
+    if api == ApiVersion: line = i
+    if i > 0:
+      doAssert apiParts(api) > apiParts(ApiPlayers[i - 1][0]),
+        "ApiPlayers: interfaces in the order they came"
+      doAssert versionLater(player, ApiPlayers[i - 1][1]),
+        "ApiPlayers: " & player & " already has interface " & ApiPlayers[i - 1][0] &
+        ": a release offers one interface (replace the line of one that never went out)"
+  if line != ApiPlayers.high:
+    raise newException(AssertionDefect, "ApiPlayers (src/pluginload.nim) has no line for interface " &
+      ApiVersion & " last: add (\"" & ApiVersion & "\", <the release it goes out in>, \"" & fp & "\")")
+  if ApiPlayers[line][2] != fp:
+    raise newException(AssertionDefect, "sdk/ changed since interface " & ApiVersion &
+      " was recorded (fingerprint " & ApiPlayers[line][2] & ", now " & fp & "): if plugins built " &
+      "before the change no longer work with the player, bump the interface (sdk/mmpabi.nim's " &
+      "ApiMinor, mmp_plugin.h's MMP_API_MINOR) and add its line to ApiPlayers (src/pluginload.nim); " &
+      "if they still do, put " & fp & " in interface " & ApiVersion & "'s line")
+
+proc playersIn(lines: openArray[(string, string, string)], api: string):
+    tuple[first, before: string, later: bool] =
+  ## playersFor's, from `lines` (ApiPlayers' kind).
+  let want = apiParts(api)
+  if want[0] < 0: return
+  for (a, p, _) in lines:
+    if result.first.len == 0:
+      if loads(apiParts(a), want): result.first = p
+    elif not loads(apiParts(a), want):
+      result.before = p
+      break
+  if result.first.len == 0 and want > apiParts(lines[^1][0]): result.later = true
+
+proc playersFor*(api: string): tuple[first, before: string, later: bool] =
+  ## The player releases a plugin built for interface `api` loads in: from
+  ## `first` on, up to (not including) `before` ("": up to this one at
+  ## least); `later` (first ""): only players after this one, its interface
+  ## newer than this player's; first and later both unset: none.
+  playersIn(ApiPlayers, api)
+
+proc thisPlayer*(): string = PlayerVersion
+
+proc userPluginDir*(): string =
+  ## The user's plugins folder: where View > Plugins... installs them
+  ## (pluginmgr), one folder each (<id>/), and stages what waits for a restart.
+  getDataDir() / "majestic-media-player" / "plugins"
+
 proc pluginDirs*(): seq[string] =
   ## Where plugins are looked for, first found first: MMP_PLUGINS (test kits);
-  ## the installation's own: beside the player (plugins/<id>/), make install's
-  ## (<prefix>/share/... beside <prefix>/bin), the AppImage's (its APPDIR's
-  ## share/...: where its program runs from depends on its loader); the
-  ## user's data folder.
+  ## beside the player (plugins/<id>/: a source tree's, the plugins being
+  ## worked on), make install's (<prefix>/share/... beside <prefix>/bin: a
+  ## source install's); the user's plugins folder (View > Plugins... installs
+  ## there). No release comes with plugins: they're installed from the index.
   var dirs: seq[string]
   for d in getEnv("MMP_PLUGINS").split(PathSep):
     if d.len > 0: dirs.add d
   let app = getAppDir()
   dirs.add app / "plugins"
   when not defined(windows):
-    const Shared = "share" / "majestic-media-player" / "plugins"
-    if app.extractFilename == "bin": dirs.add app.parentDir / Shared
-    if appImageFile.len > 0: dirs.add getEnv("APPDIR") / Shared
-  dirs.add getDataDir() / "majestic-media-player" / "plugins"
-  for d in dirs:  # ~/.local/bin's share is the data folder, say: once
+    if app.extractFilename == "bin":
+      dirs.add app.parentDir / "share" / "majestic-media-player" / "plugins"
+  dirs.add userPluginDir()
+  for d in dirs:  # ~/.local/bin's share is the user's folder, say: once
     let d = d.normalizedPath
     if d notin result: result.add d
+
+proc isStaged*(name: string): bool =
+  ## A folder the plugins folder holds for a while, not a plugin: an update
+  ## waiting for the next start (<id>.new), one being unpacked (<id>.tmp).
+  name.endsWith(".new") or name.endsWith(".tmp")
 
 type
   Manifest* = object
@@ -204,6 +313,14 @@ type
     onByDefault*: bool
     order*: int                ## where it's listed (lower first), and asked first (Next, links)
     library*: string           ## its library for this system, the full path
+    dir*: string               ## its folder
+
+  Found* = object
+    ## A plugin folder found where the player looks: its manifest, and
+    ## whether the player can use it (`why` not).
+    m*: Manifest
+    ok*: bool
+    why*: string
 
 const OsKey = when defined(windows): "windows" else: "linux"
 
@@ -214,36 +331,48 @@ proc readManifest(dir: string): tuple[ok: bool, m: Manifest, why: string] =
   var m = Manifest(id: j{"id"}.getStr, name: j{"name"}.getStr, description: j{"description"}.getStr,
     adds: j{"adds"}.getStr, version: j{"version"}.getStr, api: j{"api"}.getStr,
     onByDefault: j{"onByDefault"}.getBool(true), order: j{"order"}.getInt(100))
+  m.dir = dir
   if m.id.len == 0 or m.name.len == 0: return (false, m, "no id or name in " & path)
   let lib = j{"library", OsKey}.getStr
   if lib.len == 0: return (false, m, "no library for " & OsKey)
   m.library = dir / lib
   if not fileExists(m.library): return (false, m, "not built (" & m.library & ")")
-  let v = m.api.split('.')
-  let (major, minor) = try: (parseInt(v[0]).uint32, parseInt(v[1]).uint32)
-                       except CatchableError: return (false, m, "no interface version")
-  if not compatible(major, minor):
-    return (false, m, "built for interface " & m.api & ", this player's is " & $ApiMajor & "." & $ApiMinor)
+  if not apiCompatible(m.api):
+    return (false, m, "built for interface " & m.api & ", this player's is " & ApiVersion)
   (true, m, "")
 
-proc discoverPlugins*(): seq[Manifest] =
-  ## Every plugin whose manifest the player finds where it looks, the first
-  ## found for an id (pluginDirs' order), in `order` then name. One it can't
-  ## use (no library for this system, another interface) is left out, said
-  ## so on stderr.
-  var seen: seq[string]
+proc findAllPlugins*(): seq[Found] =
+  ## Every plugin folder where the player looks: for an id, the first it can
+  ## use (pluginDirs' order); one it can't (no library for this system,
+  ## another interface) only when no folder has one it can, `why` saying so.
+  var usable, unusable: seq[Found]
   for d in pluginDirs():
     if not dirExists(d): continue
+    var subs: seq[string]
     for kind, sub in walkDir(d):
-      if kind notin {pcDir, pcLinkToDir}: continue
+      if kind in {pcDir, pcLinkToDir} and not sub.extractFilename.isStaged: subs.add sub
+    subs.sort()  # the same order every time
+    for sub in subs:
       let (ok, m, why) = readManifest(sub)
-      if m.id.len > 0 and m.id in seen: continue
-      if not ok:
-        if why.len > 0: stderr.writeLine "plugins: ", sub, ": ", why
-        continue
-      seen.add m.id
-      result.add m
-  result.sort(proc (a, b: Manifest): int = cmp((a.order, a.name), (b.order, b.name)))
+      if m.id.len == 0 and why.len == 0: continue  # not a plugin folder
+      if ok:
+        if not usable.anyIt(it.m.id == m.id): usable.add Found(m: m, ok: true)
+      elif m.id.len > 0 and not unusable.anyIt(it.m.id == m.id):
+        unusable.add Found(m: m, why: why)
+      elif m.id.len == 0:
+        stderr.writeLine "plugins: ", sub, ": ", why
+  result = usable
+  for f in unusable:
+    if not usable.anyIt(it.m.id == f.m.id): result.add f
+  result.sort(proc (a, b: Found): int = cmp((a.m.order, a.m.name), (b.m.order, b.m.name)))
+
+proc discoverPlugins*(): seq[Manifest] =
+  ## Every plugin the player can use, the first found for an id (pluginDirs'
+  ## order), in `order` then name. One it can't use (no library for this
+  ## system, another interface) is left out, said so on stderr.
+  for f in findAllPlugins():
+    if f.ok: result.add f.m
+    else: stderr.writeLine "plugins: ", f.m.dir, ": ", f.why
 
 proc loadPlugin*(path: string, host: Host): tuple[plugin: Plugin, error: string] =
   ## The library at path made a Plugin, host its Host; error says why not.

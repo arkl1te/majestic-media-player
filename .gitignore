@@ -17,7 +17,7 @@ draft.txt
 ideas.txt
 /*.AppImage
 /.vscode
-# Plugins: each its own repository, cloned into plugins/<id> (plugins.lock);
+# Plugins: each its own repository, cloned into plugins/<id> to work on it;
 # the test plugin alone is tracked here
 /plugins/*
 !/plugins/testplug/

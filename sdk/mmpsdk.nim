@@ -12,7 +12,7 @@
 ## Everything here runs on the player's main thread (`call` both ways);
 ## exceptions stop at the boundary, written to stderr.
 
-import std/[json, tables, strutils, sequtils]
+import std/[json, tables, strutils, sequtils, os]
 import hostapi, mmpabi
 export hostapi
 
@@ -238,8 +238,24 @@ proc initPlugin*(host: ptr MmpHost, make: proc (h: Host): Plugin): ptr MmpPlugin
     sdk.table.decoder = sdk.decoder.addr
   sdk.table.addr
 
+proc checkManifest*(source: string) {.compileTime.} =
+  ## The build stopped when the plugin's manifest.json (beside `source`, the
+  ## file calling exportPlugin, or a folder up) names another interface than
+  ## this SDK's: the player would install it, then fail to load it.
+  let api = $ApiMajor & "." & $ApiMinor
+  for d in [source.parentDir, source.parentDir.parentDir]:
+    let path = d / "manifest.json"
+    if not fileExists(path): continue
+    let named = try: parseJson(staticRead(path)){"api"}.getStr except CatchableError: "(unreadable)"
+    if named != api:
+      raise newException(AssertionDefect, path & " names plugin interface " & named &
+        ", this SDK's is " & api & ": set its \"api\" to \"" & api & "\"")
+    return
+
 template exportPlugin*(make: proc (h: Host): Plugin) =
   ## The library's entry point, mmp_plugin_init, making the plugin with `make`.
+  ## The plugin's manifest has to name this SDK's interface (checkManifest).
+  static: checkManifest(instantiationInfo(-1, true).filename)
   # NimMain's prototype written out as Nim defines it in a library (exported:
   # N_LIB_EXPORT), later in the same C file: MSVC wants the same linkage, and
   # Nim 2.2.12 writes no prototype of an importc NimMain. On Linux the version

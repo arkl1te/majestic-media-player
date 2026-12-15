@@ -12,19 +12,17 @@ NIMFLAGS ?= -d:release
 
 all: $(BIN) plugins
 
-# Plugins: each its own repository in plugins/<id> (ignored here), its library
-# built in place (plugins/<id>/<id>.so) by its own build.sh against this tree's
-# sdk/ (tools/plugins.sh): plugins.lock pins the ones releases bundle, a missing
-# one cloned at its pin; a folder already there is built as it is, said how it
-# stands against its pin. Each library has its own Nim runtime: no main, no
-# signal handlers of its own (the player's crash log keeps its), malloc for
-# memory (threads of the player's call in), mmp_plugin_init the only symbol it
-# shows. The list is read after the fetch, by a second make.
+# Plugins being worked on: each its own repository cloned into plugins/<id>
+# (ignored here), its library built in place (plugins/<id>/<id>.so) by its own
+# build.sh against this tree's sdk/ (tools/plugins.sh), so `make run` loads it.
+# None comes with the player: people install them from View > Plugins... Each
+# library has its own Nim runtime: no main, no signal handlers of its own (the
+# player's crash log keeps its), malloc for memory (threads of the player's call
+# in), mmp_plugin_init the only symbol it shows.
 PLUGIN_EXT := so
 PLUGINS     = $(patsubst plugins/%/build.sh,%,$(wildcard plugins/*/build.sh))
 
 plugins:
-	@./tools/plugins.sh fetch
 	@./tools/plugins.sh status
 	@$(MAKE) --no-print-directory plugin-libs
 

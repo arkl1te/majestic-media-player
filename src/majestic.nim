@@ -20,6 +20,7 @@ import plugins
 import hostapi
 from std/json import JsonNode
 import pluginload
+import pluginmgr
 from trash import nil  # its poll/running would clash with others'
 from folderpics import formatTitle, fileFields
 from std/uri import encodeUrl, decodeUrl, parseUri, decodeQuery, UriParseError
@@ -874,7 +875,10 @@ type
     plugWin: Window
     plugSk: Silky
     plugUi: Ui
+    plugCatalog: Catalog      ## the plugin index, looked up as View > Plugins... opens (pluginmgr)
+    plugJob: Install          ## the plugins being downloaded and installed
     plugins: seq[Plugin]      ## every plugin, whether it's on or not (pluginsOn)
+    pluginErrors: Table[string, string]  ## by id: why one found couldn't be loaded
     pluginTimers: seq[PluginTimer]
     pluginTimerId: int        ## the last timer's id
     pluginRg: seq[PluginRg]   ## the plugins' analyses, first come first
@@ -4684,26 +4688,35 @@ proc newHost(a: App, id: string): Host =
 
 # --- plugins ----------------------------------------------------------------------
 
+proc loadOnePlugin(a: App, info: PluginInfo): bool =
+  ## A plugin's library (pluginload) loaded and taken in: its decoder (Game
+  ## Audio's), on or off with it; its Options page; its commands; its
+  ## settings as it starts (settingsChanged later). Why not, in pluginErrors.
+  let (p, error) = loadPlugin(info.library, a.newHost(info.id))
+  if error.len > 0:
+    stderr.writeLine "plugins: ", info.id, " ", error
+    a.pluginErrors[info.id] = error
+    return
+  if p.id != info.id:
+    stderr.writeLine "plugins: ", info.library, " is ", p.id, ", not ", info.id
+    a.pluginErrors[info.id] = "its library is " & p.id & "'s"
+    return
+  a.plugins.add p
+  if p.decoder.probe != nil:
+    decoders.register(p.id, p.decoder)
+    decoders.setOn(p.id, a.cfg.pluginOn(p.id))
+  setPluginPage(p.id, p.options)
+  for c in p.commands:
+    if not registerCommand(p.id, c.id, c.label, c.hint, c.run):
+      stderr.writeLine "plugins: no room for ", p.id, "'s command ", c.id
+  setCommandsOn(p.id, a.cfg.pluginOn(p.id))
+  a.pluginSettingsSeen[p.id] = a.cfg.pluginSettingsText(p.id)
+  true
+
 proc loadPlugins(a: App) =
   ## Every plugin, in Plugins' order (plugins): a library each (pluginload),
   ## where the player looks for plugins.
-  for info in Plugins:
-    let (p, error) = loadPlugin(info.library, a.newHost(info.id))
-    if error.len > 0: stderr.writeLine "plugins: ", info.id, " ", error
-    elif p.id != info.id: stderr.writeLine "plugins: ", info.library, " is ", p.id, ", not ", info.id
-    else: a.plugins.add p
-  # Their decoders (Game Audio's), on or off with them; their types follow.
-  # Their Options pages; their settings as they start (settingsChanged later).
-  for p in a.plugins:
-    if p.decoder.probe != nil:
-      decoders.register(p.id, p.decoder)
-      decoders.setOn(p.id, a.cfg.pluginOn(p.id))
-    setPluginPage(p.id, p.options)
-    for c in p.commands:
-      if not registerCommand(p.id, c.id, c.label, c.hint, c.run):
-        stderr.writeLine "plugins: no room for ", p.id, "'s command ", c.id
-    setCommandsOn(p.id, a.cfg.pluginOn(p.id))
-    a.pluginSettingsSeen[p.id] = a.cfg.pluginSettingsText(p.id)
+  for info in Plugins: discard a.loadOnePlugin(info)
   a.optionsDlg.pluginOn = proc (id: string): bool = a.cfg.pluginOn(id)
   a.cfg.followPlugins()  # the plugins' types in Options > Formats
 
@@ -4729,6 +4742,185 @@ proc togglePlugin(a: App, id: string) =
     if p.id == id:
       let hook = if on: p.turnedOn else: p.turnedOff
       if hook != nil: hook()
+
+proc closePlugins(a: App)  # View > Plugins... (below)
+
+proc pluginRows(a: App): seq[PluginRow] =
+  ## View > Plugins...'s table: each plugin found (Plugins, Unusable), then
+  ## each the index offers that isn't, grouped and sorted (sortRows).
+  let cat = a.plugCatalog
+  let job = a.plugJob
+  let queued = job.waiting
+  var seen: seq[string]
+  proc require(row: var PluginRow, api: string) =
+    ## Required: the player releases a plugin built for interface `api`
+    ## loads in (pluginload.playersFor), red when this one isn't of them.
+    if api.len == 0: return
+    let (first, before, later) = playersFor(api)
+    row.requiredBad = not apiCompatible(api)
+    row.required = if later: "> " & AppVersion
+                   elif first.len == 0: "None"
+                   elif before.len > 0: "≥ " & first & " < " & before
+                   else: "≥ " & first
+    let which = if row.latest.len > 0 and row.latest != row.installed: row.latest
+                else: row.installed
+    row.requiredTip = (if which.len > 0: which & ": b" else: "B") & "uilt for plugin interface " & api &
+      (if later: ", which only players after " & AppVersion & " have"
+       elif first.len == 0: ", which no player release has"
+       elif before.len > 0: ": loads in players from " & first & " up to, not including, " & before
+       else: ": loads in players from " & first & " on (this one, " & AppVersion &
+         ", included); a later player with a new interface may not") &
+      (if row.requiredBad: ". This player's interface is " & ApiVersion & ": it can't load this version" else: "")
+  proc work(row: var PluginRow) =
+    ## A plugin being downloaded or waiting to be: said in its status.
+    if job.running and job.downloading and job.cur.id == row.id:
+      (row.status, row.error, row.canInstall, row.canRemove) = ("Downloading...", false, false, false)
+    elif row.id in queued:
+      (row.status, row.error, row.canInstall, row.canRemove) = ("Waiting to download", false, false, false)
+  for info in Plugins & Unusable:
+    seen.add info.id
+    let r = cat.find(info.id)
+    let loaded = a.plugins.anyIt(it.id == info.id)
+    let on = loaded and a.cfg.pluginOn(info.id)
+    let pend = pending(info.id)
+    var row = PluginRow(id: info.id, name: info.name, description: info.description,
+      group: if on: pgActive else: pgInstalled, installed: info.version, latest: r.version,
+      source: if r.id.len > 0: r.repo else: info.dir.relativePath(getHomeDir()).replace('\\', '/'),
+      canToggle: loaded and pend != "remove",
+      canRemove: inUserDir(info.dir) and pend != "remove")
+    row.require(if r.api.len > 0 and newerVersion(r.version, info.version): r.api else: info.api)
+    if r.id.len == 0 and not info.dir.startsWith(getHomeDir()): row.source = info.dir
+    elif r.id.len == 0: row.source = "~/" & row.source
+    if pend == "remove": row.status = "Removed at the next start"
+    elif pend == "update": row.status = "Updated at the next start"
+    elif info.why.len > 0: (row.status, row.error) = ("Can't be used: " & info.why, true)
+    elif not loaded: (row.status, row.error) = ("Couldn't be loaded: " & a.pluginErrors.getOrDefault(info.id), true)
+    else: row.status = if on: "On" else: "Off"
+    if pend == "" and r.installable and (info.why.len > 0 or newerVersion(r.version, info.version)):
+      row.canInstall = true
+      row.status &= (if info.why.len > 0: "; " else: " · ") & "update to " & r.version
+    row.work()
+    result.add row
+  if cat != nil:
+    for r in cat.remotes:
+      if r.id in seen: continue
+      var row = PluginRow(id: r.id, name: if r.name.len > 0: r.name else: r.id, description: r.description,
+        group: pgAvailable, latest: r.version, source: r.repo, canInstall: r.installable)
+      row.status = if r.looking: "Looking up its release..."
+                   elif r.note.len > 0: r.note
+                   else: "Not installed"
+      row.error = not r.looking and r.note.len > 0
+      row.require(r.api)
+      row.work()
+      result.add row
+  result.sortRows()
+
+proc pluginsRestartNote(a: App): string =
+  ## What waits for the next start (pending), for Restart to finish.
+  var parts: seq[string]
+  for info in Plugins & Unusable:
+    case pending(info.id)
+    of "update": parts.add info.name & " updated"
+    of "remove": parts.add info.name & " removed"
+    else: discard
+  parts.join(", ")
+
+proc pluginsLookup(a: App): (string, bool) =
+  ## The top line: how the index stands.
+  let c = a.plugCatalog
+  if c == nil: ("", false)
+  elif c.error.len > 0: (c.error & ": only the plugins installed are listed", true)
+  elif c.fetching: ("Looking up the plugin index...", false)
+  else:
+    let avail = c.remotes.countIt(it.id notin (Plugins & Unusable).mapIt(it.id))
+    ($(Plugins.len + Unusable.len) & " installed; " & $avail & " more in the plugin index", false)
+
+proc pollPluginJobs(a: App) =
+  ## The index looked up and the installs going on, every iteration: a
+  ## plugin installed for the first time found and loaded at once (on);
+  ## one updated waits for the next start (Restart to finish).
+  if a.plugCatalog.pollCatalog(): a.dirtyUntil = now() + 0.5
+  let j = a.plugJob
+  if j == nil: return
+  if j.pollInstall(): a.dirtyUntil = now() + 0.5
+  if j.running: return
+  a.plugJob = nil
+  var fresh, staged: seq[string]
+  for d in j.done:
+    if d.staged: staged.add d.name
+    else: fresh.add d.id
+  if fresh.len > 0:
+    findPlugins()
+    for info in Plugins:
+      if info.id notin fresh or a.plugins.anyIt(it.id == info.id): continue
+      a.cfg.setPluginOn(info.id, true)
+      a.pluginErrors.del info.id
+      if a.loadOnePlugin(info):
+        for p in a.plugins:
+          if p.id == info.id:
+            if p.decoder.probe != nil: a.library.configure(a.cfg.libraries)
+            if p.commands.len > 0: a.globalsStale = true
+    a.cfg.save()
+    a.cfg.followPlugins()
+  let names = j.done.filterIt(not it.staged).mapIt(it.name)
+  var said: seq[string]
+  if names.len > 0: said.add "Installed " & names.join(", ") & "."
+  if staged.len > 0: said.add "Updated at the next start: " & staged.join(", ") & "."
+  if a.plugDlg != nil:
+    a.plugDlg.outcome = (said & j.errors).join(" ")
+    a.plugDlg.outcomeError = j.errors.len > 0
+  for e in j.errors: stderr.writeLine "plugins: ", e
+  a.dirtyUntil = now() + 0.5
+
+proc pluginsAct(a: App, action: PluginsAction) =
+  ## What View > Plugins... asked for.
+  let d = a.plugDlg
+  case action
+  of PluginsAction.paNone: discard
+  of paClose: a.closePlugins()
+  of paRefresh: a.plugCatalog = startCatalog()
+  of paPrefs:
+    a.cfg.pluginColumnWidths = d.colWidths
+    a.cfg.save()
+  of paToggle:
+    for row in d.ticked:
+      if row.canToggle: a.togglePlugin(row.id)
+  of paRestart:
+    a.closePlugins()
+    a.osd("Restarting...")
+    a.upRestart = true
+    a.window.closeRequested = true
+  of paInstall, paRemove: discard  # asked first, in the window (paConfirm)
+  of paConfirm:
+    let asked = d.asked
+    let what = d.confirm
+    d.confirm = PluginsAction.paNone
+    d.asked.setLen 0
+    d.checked.keepItIf(it notin asked)
+    if what == paInstall:
+      var rs: seq[Remote]
+      for id in asked:
+        let r = a.plugCatalog.find(id)
+        if r.installable: rs.add r
+      d.outcome = ""
+      a.plugJob = startInstall(rs, a.plugins.mapIt(it.id))
+    elif what == paRemove:
+      var removed, later, errors: seq[string]
+      for id in asked:
+        let loaded = a.plugins.anyIt(it.id == id)
+        # One the player runs stops now: off until it's gone.
+        if loaded and a.cfg.pluginOn(id): a.togglePlugin(id)
+        let (staged, error) = removePlugin(id, loaded)
+        let name = (Plugins & Unusable).filterIt(it.id == id).mapIt(it.name).join
+        if error.len > 0: errors.add name & ": " & error
+        elif staged: later.add name
+        else: removed.add name
+      if removed.len > 0: findPlugins()
+      var said: seq[string]
+      if removed.len > 0: said.add "Removed " & removed.join(", ") & "."
+      if later.len > 0: said.add later.join(", ") & (if later.len == 1: " is" else: " are") & " removed at the next start."
+      d.outcome = (said & errors).join(" ")
+      d.outcomeError = errors.len > 0
 
 proc pluginsTakeLinks(a: App, links: seq[string]): seq[string] =
   ## Links dropped on the player: the plugins turned on act on theirs; the
@@ -8942,7 +9134,7 @@ proc applyUiScale(a: App) =
     sk.atlasScale = s
     sk.uploadAtlas()
   for (w, size) in [(a.optWin, OptionsSize), (a.renWin, RenameSize), (a.jmpWin, JumpSize), (a.cmdWin, CommandsSize),
-                    (a.syncWin, SyncSize), (a.plugWin, pluginsSize()), (a.ytWin, YtdlpSize), (a.embWin, EmbedSize),
+                    (a.syncWin, SyncSize), (a.ytWin, YtdlpSize), (a.embWin, EmbedSize),
                     (a.cfmWin, a.cfmSize),
                     (a.tagWin, TagSize),
                     (a.upWin, UpdateSize), (a.eqWin, EqualizerSize), (a.leWin, LoopEditSize)]:
@@ -8951,6 +9143,8 @@ proc applyUiScale(a: App) =
     else: a.showDialog(w, size)
   if a.avsWin != nil and a.avsWin.visible:
     a.showDialog(a.avsWin, a.avsWinSize, AvsMinSize)
+  if a.plugWin != nil and a.plugWin.visible:
+    a.showDialog(a.plugWin, PluginsSize, PluginsMinSize)
   if a.pickWin != nil and a.pickWin.visible:
     let (sw, sh) = a.pickDlg.size
     a.showDialog(a.pickWin, ivec2(sw, sh))
@@ -9285,14 +9479,18 @@ proc closeSyncProps(a: App) =
     a.window.activate()
 
 proc showPlugins(a: App) =
-  ## Opens View > Plugins...: each plugin turned on or off, at once.
+  ## Opens View > Plugins..., the plugin manager (plugins): the plugin index
+  ## looked up as it opens, unless it was in the last ten minutes.
   a.menus.close()
   if a.overlay notin {ovNone, ovPlugins}: a.closeDialogs()
   if a.plugWin == nil:
-    (a.plugWin, a.plugSk, a.plugUi) = a.newDialogWindow("Plugins", pluginsSize())
-    a.plugDlg = PluginsDialog()
+    (a.plugWin, a.plugSk, a.plugUi) = a.newDialogWindow("Plugins", PluginsSize, resizable = true)
+    a.plugDlg = PluginsDialog(colWidths: a.cfg.pluginColumnWidths)
+  let c = a.plugCatalog
+  if c == nil or not c.fetching and (c.error.len > 0 or epochTime() - c.started > 600):
+    a.plugCatalog = startCatalog()
   a.plugUi.focusId = ""
-  a.showDialog(a.plugWin, pluginsSize())
+  a.showDialog(a.plugWin, PluginsSize, PluginsMinSize)
   a.overlay = ovPlugins
 
 proc closePlugins(a: App) =
@@ -21168,16 +21366,21 @@ proc renderPlugins(a: App, shot: string) =
   glClearColor(colPanel.r.float32 / 255, colPanel.g.float32 / 255,
     colPanel.b.float32 / 255, 1)
   glClear(GL_COLOR_BUFFER_BIT)
-  let action = a.plugDlg.draw(ui, rect(vec2(0, 0), ui.size), a.cfg)
+  let d = a.plugDlg
+  d.rows = a.pluginRows()
+  (d.lookup, d.lookupError) = a.pluginsLookup()
+  d.fetching = a.plugCatalog.fetching
+  d.restart = a.pluginsRestartNote()
+  let j = a.plugJob
+  d.busy = if j.running: "Installing " & j.cur.name & (if j.waiting.len > 0: " (" & $(j.waiting.len + 1) & " to go)" else: "") & "..."
+           else: ""
+  let action = d.draw(ui, rect(vec2(0, 0), ui.size))
   ui.drawTooltip()
   a.plugSk.endUi()
   ui.endFrame()
   if shot.len > 0: dialogImage(size).writeFile(shot.changeFileExt("") & "-plugins.png")
   a.endDialogDraw(w, a.plugSk, size)
-  case action
-  of paNone: discard
-  of paClose: a.closePlugins()
-  of paToggle: a.togglePlugin(Plugins[a.plugDlg.changed].id)
+  a.pluginsAct(action)
 
 proc renderTagProps(a: App, shot: string) =
   ## Draws the playlist's Properties; OK and Apply write its edits.
@@ -21762,6 +21965,9 @@ proc shortcutColumns(a: App): array[2, seq[ShortcutGroup]] =
       ("Search by name, author, file name or rating", "Ctrl+F"),
       ("Search: go to the presets found", "Enter / Down"),
       ("Clear the search, then close the window", "Esc")]),
+    ("Plugins window", @[
+      ("Tick every plugin", "Ctrl+A"),
+      ("Cancel Install / Remove, then close the window", "Esc")]),
     ("Library (after clicking it or Tab)", @[
       ("Keyboard to the next / previous column or list shown", "Tab / Shift+Tab"),
       ("Libraries' column: pick the previous / next library or folder", "Up / Down"),
@@ -22658,7 +22864,43 @@ proc runScriptStep(a: App, st: ScriptStep) =
   of "playdump": stderr.writeLine "play paused=", a.player.paused, " stopped=", a.player.stopped,
     " fullscreen=", a.fullscreen, " t=", a.player.timePos.formatFloat(ffDecimal, 2)
   of "pldump": stderr.writeLine "playlist ", a.plIndex, " ", $a.playlist.mapIt(it.extractFilename)
-  of "plugtoggle": a.togglePlugin(arg)  # id: as its checkbox in View > Plugins... does
+  of "plugtoggle": a.togglePlugin(arg)  # id: as Enable/Disable in View > Plugins... does
+  of "pmdump":  # View > Plugins...: its rows, the index's state, what waits
+    if a.plugDlg == nil: stderr.writeLine "pm closed"
+    else:
+      let d = a.plugDlg
+      stderr.writeLine "pm lookup=\"", d.lookup, "\" fetching=", d.fetching, " busy=\"", d.busy,
+        "\" outcome=\"", d.outcome, "\" restart=\"", d.restart, "\" confirm=", d.confirm,
+        " asked=", $d.asked, " checked=", $d.checked
+      for row in a.pluginRows():
+        stderr.writeLine "pm row ", row.group, " ", row.id, " \"", row.status, "\" installed=", row.installed,
+          " latest=", row.latest, " required=\"", row.required, "\" source=", row.source, " can=",
+          (if row.canInstall: "I" else: "") & (if row.canToggle: "T" else: "") & (if row.canRemove: "R" else: "")
+  of "pmcheck":  # id: its row's checkbox clicked
+    if a.plugDlg != nil:
+      if arg in a.plugDlg.checked: a.plugDlg.checked.keepItIf(it != arg) else: a.plugDlg.checked.add arg
+  of "pmaction":  # install, toggle, remove, refresh, restart, close: as its button
+    if a.plugDlg != nil:
+      let d = a.plugDlg
+      d.rows = a.pluginRows()
+      case arg
+      of "install":
+        d.asked = d.ticked.filterIt(it.canInstall).mapIt(it.id)
+        if d.asked.len > 0: d.confirm = paInstall
+      of "remove":
+        d.asked = d.ticked.filterIt(it.canRemove).mapIt(it.id)
+        if d.asked.len > 0: d.confirm = paRemove
+      of "toggle": a.pluginsAct(paToggle)
+      of "refresh": a.pluginsAct(paRefresh)
+      of "restart": a.pluginsAct(paRestart)
+      of "close": a.pluginsAct(paClose)
+      else: discard
+  of "pmconfirm":  # yes or cancel: as the confirmation's buttons
+    if a.plugDlg != nil and a.plugDlg.confirm != PluginsAction.paNone:
+      if arg == "yes": a.pluginsAct(paConfirm)
+      else:
+        a.plugDlg.confirm = PluginsAction.paNone
+        a.plugDlg.asked.setLen 0
   of "gkdump": stderr.writeLine a.globalKeys.dump  # the global keys held, and how each fares
   of "plgroupdump":  # the playlist's groups as last drawn: text, first entry, count
     stderr.writeLine "plgroups ", $a.plGroups, " lines=", $a.plLines, " sel=", $a.plSelection,
@@ -23292,9 +23534,11 @@ proc main() =
     cmdDlg: newCmdDialog(), pickDlg: newPickDialog(), tkCorrection: true)
   crashlog.snapshot = proc (): string = a.crashState
   a.cfg = loadConfig()
-  # The plugins there are (their manifests), then each loaded: before any
-  # path is looked at (Game Audio's types). One the last run crashed in
+  # Plugin updates and removals left for this start (View > Plugins...),
+  # then the plugins there are (their manifests), then each loaded: before
+  # any path is looked at (Game Audio's types). One the last run crashed in
   # starts off, said so once the player is up.
+  for line in applyStaged(): stderr.writeLine "plugins: ", line
   findPlugins()
   var crashNote, crashLine = ""  # on screen; in the Run Log (after the plugin's name)
   let (crashedIn, crashedDoing) = pluginCrashed(configDir())
@@ -23617,6 +23861,7 @@ proc main() =
     a.autosavePlaylist()
     a.pollEmbed()
     a.pollUpdate()
+    a.pollPluginJobs()
     a.pollThumbnail()
     a.pollBoard()
     a.watchVram()
