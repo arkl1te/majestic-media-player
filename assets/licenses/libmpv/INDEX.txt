@@ -1,11 +1,11 @@
 Licenses of the libraries inside libmpv-2.dll
 =============================================
 
-libmpv-2.dll is shinchiro/mpv-winbuild-cmake's build of 2026-10-05 (release
-20261005, recipe commit 05a60b3cfd04e3e3b89918f4a27f3dde2935dff2). Built for
+libmpv-2.dll is shinchiro/mpv-winbuild-cmake's build of 2026-12-10 (release
+20261210, recipe commit 75033c1e5b207aee88d0c44a5839331ba64dfb5d). Built for
 x86-64, it links the 89 packages its recipe's mpv target depends on, listed
 here with the license files each one had when that build ran: the newest
-commit before 2026-10-05 00:00 UTC on the branch the recipe follows, or the
+commit before 2026-12-10 00:00 UTC on the branch the recipe follows, or the
 release it names. Each folder holds that package's files, unchanged.
 
 Notes:
@@ -13,32 +13,32 @@ Notes:
 - opus-dnn is Opus's model data (opus_data-8a07d57c...tar.gz), under Opus's license.
 - avisynth-headers and nvcodec-headers are headers only, with their license in
   them: the license blocks of the headers FFmpeg uses are copied here.
-- libopenmpt here is the copy built into libmpv (0.7.12); the tracker chart's
+- libopenmpt here is the copy built into libmpv (0.8.10); the tracker chart's
   libopenmpt.dll (0.8.9) has its own folder, ../libopenmpt.
 
 amf-headers
     https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git
-    commit 6277e353fd625121a8f627b1d0540323ef372a49 (2026-09-22)
+    commit 57ee0cfb0e1a08d9041f77435653794c1b012be0 (2026-10-16)
     files: LICENSE.txt
 
 angle-headers
     https://github.com/google/angle.git
-    commit 756d31051f12e93630ae51fd5e0d03deb6958739 (2026-10-02)
+    commit 3de623bf6ddcfb2fb6e3cd40b88b7c157d3999bc (2026-12-09)
     files: LICENSE
 
 aom
     https://aomedia.googlesource.com/aom
-    commit ab7db4094b64397873a0e151e223c84f66bf5fe8 (2026-10-02)
+    commit d273e34f92755783fdf82aed2590ca39f80f3e01 (2026-12-09)
     files: LICENSE
 
 avisynth-headers
     https://github.com/AviSynth/AviSynthPlus.git
-    commit 3866da1223f03922ef4a2f560462e41354829ba6 (2026-10-02)
+    commit 1e1ccaedb824ee01c24dc75fa99cadc9e49cd729 (2026-12-09)
     files: avisynth_c.h-license.txt
 
 brotli
     https://github.com/google/brotli.git
-    commit 42a2ed4355bc6287da6bb6319f090b499cba4550 (2026-09-30)
+    commit 717514a67b3f8abf53365d4471a102a60fff8ef5 (2026-11-25)
     files: LICENSE
 
 bzip2
@@ -48,17 +48,17 @@ bzip2
 
 c-ares
     https://github.com/c-ares/c-ares.git
-    commit f4156c12c8b36f5cb8f8a53658d44b24263c6ad1 (2026-10-01)
+    commit 49f14a21b73316c99f9eafdfd7d81290a9e51706 (2026-12-07)
     files: LICENSE.md, LICENSES_APSL-2.0.txt, LICENSES_Autoconf-exception-3.0.txt, LICENSES_BSD-3-Clause.txt, LICENSES_FSFAP.txt, LICENSES_GPL-3.0-or-later.txt, LICENSES_LGPL-2.1-or-later.txt, LICENSES_MIT.txt, LICENSES_Unicode-3.0.txt
 
 curl
     https://github.com/curl/curl.git
-    commit 6d013631195b1c349e5f783ac8b58ad376c0bdde (2026-10-05)
+    commit b3ade9c1f7baec0153d1e570a33fc5abfc9bbbf3 (2026-12-10)
     files: COPYING, LICENSES_BSD-4-Clause-UC.txt, LICENSES_ISC.txt, LICENSES_curl.txt
 
 dav1d
     https://code.videolan.org/videolan/dav1d.git
-    commit 99f3354ed0b9b4bf3c7c9347318dbcc522c94af5 (2026-10-01)
+    commit 12da134eb39c7889724a90286e8383312cc62d0e (2026-12-09)
     files: COPYING
 
 davs2
@@ -68,52 +68,52 @@ davs2
 
 fast_float
     https://github.com/fastfloat/fast_float.git
-    commit f3f02c8ad0afd8181166dabce6a9e69f8aec24de (2026-10-04)
+    commit 7b546290044a3ad1f44ca7a36f42356048cc4f57 (2026-12-01)
     files: LICENSE-APACHE, LICENSE-BOOST, LICENSE-MIT
 
 ffmpeg
     https://github.com/FFmpeg/FFmpeg.git
-    commit a35c8799920a93b99781eab6e70a5795ee7d182b (2026-10-04)
+    commit a08586ab61540afbf523538f6896af8969a22483 (2026-12-09)
     files: COPYING.GPLv2, COPYING.GPLv3, COPYING.LGPLv2.1, COPYING.LGPLv3, LICENSE.md
 
 fontconfig
     https://gitlab.freedesktop.org/fontconfig/fontconfig.git
-    commit 6fb6183d6cb726cb769817eb2f67e970039ca0d8 (2026-10-02)
+    commit 8da0109bda745c1606a194a273ebdf54e17fc024 (2026-12-09)
     files: COPYING
 
 freetype2
     https://github.com/freetype/freetype.git
-    commit 25167984d2435930f9178e8d9d2ca3bdfa71a4e7 (2026-10-04)
+    commit cee8c45a74ccf249caad9d926d0d8f11e283f5c8 (2026-12-07)
     files: LICENSE.TXT
 
 fribidi
     https://github.com/fribidi/fribidi.git
-    commit 24f15eee832eafa5d63319b666d50e488668ce31 (2026-09-24)
+    commit 15393e4937aa95bcf865d92143735746aeb654fa (2026-10-30)
     files: COPYING
 
 glad
     https://github.com/Dav1dde/glad.git
-    commit 0a7cf1af9e25e02821587bd4095807fc90b6426a (2026-09-28)
+    commit 77b3de37c6ab0bb4ceec49927e1fc8b30634f7a6 (2026-11-26)
     files: LICENSE
 
 glslang
     https://github.com/KhronosGroup/glslang.git
-    commit c8095022ee39c7482071bc3177f93f4bca42a6d9 (2026-09-30)
+    commit bdf00b727b3a622573203bff0b6db503518905ad (2026-12-07)
     files: LICENSE.txt, LICENSES_AML-glslang.txt, LICENSES_Apache-2.0.txt, LICENSES_BSD-2-Clause.txt, LICENSES_BSD-3-Clause.txt, LICENSES_Bison-exception-2.2.txt, LICENSES_GPL-3.0-or-later.txt, LICENSES_MIT-Khronos-old.txt, LICENSES_MIT.txt
 
 graphengine
     https://github.com/sekrit-twc/graphengine.git
-    commit 91c6af4c795c5396d8b974f24b4d2e2ecca04e2d (2026-08-01)
+    commit b23cbce403f019888f8328e7f69c028352e349d1 (2026-11-22)
     files: COPYING
 
 harfbuzz
     https://github.com/harfbuzz/harfbuzz.git
-    commit 12ee77ee00514c442bcd28f9aa9d56b708c37382 (2026-10-04)
-    files: COPYING
+    commit 455633725467978788ac9742984d4fa23675aa44 (2026-12-08)
+    files: COPYING, COPYING.unicode
 
 highway
     https://github.com/google/highway.git
-    commit 989aec45b21ccf717a8f9799ff83572efef26439 (2026-10-03)
+    commit d5b54ec1c429e64e2dda5223affe004f77b221c2 (2026-12-09)
     files: LICENSE
 
 lame
@@ -123,27 +123,27 @@ lame
 
 lcms2
     https://github.com/mm2/Little-CMS.git
-    commit 9f9b52021eff2a9e59cfb3c83baa20c66ceec836 (2026-10-02)
+    commit 5fc56f3e989041e2e6d31cc6110839aa888ada5b (2026-12-02)
     files: LICENSE
 
 libarchive
     https://github.com/libarchive/libarchive.git
-    commit c71118aa177a1a6a7a7ead35131e1659d8f807ff (2026-10-04)
+    commit f647bd6a5103f407d63ef7f447ac103ec3d43dac (2026-12-06)
     files: COPYING
 
 libaribcaption
     https://github.com/xqq/libaribcaption.git
-    commit c64c23b8905ba514b87c9789269e9f66f949ffe0 (2026-07-25)
+    commit f1fb3be467dab1418a114439e2e74924d93bfbb0 (2026-12-10)
     files: LICENSE
 
 libass
     https://github.com/libass/libass.git
-    commit f61db567e6593df3470e91594bcd4ad2d0473aff (2026-09-17)
+    commit 49f9be0be47a5fc9e0903a80b1e9b353f2b33f29 (2026-12-08)
     files: COPYING
 
 libbluray
     https://code.videolan.org/videolan/libbluray.git
-    commit a24f4fad4d62893de647abc8671397747b2359dd (2026-08-31)
+    commit c0aaaab2150192aa329dd11c5531db545e5d902b (2026-12-07)
     files: COPYING
 
 libbs2b
@@ -163,27 +163,27 @@ libdvdnav
 
 libdvdread
     https://code.videolan.org/videolan/libdvdread.git
-    commit 0f30df53125b564ef45903714403ce0a1e6c5e9e (2026-08-21)
+    commit 7055e82edce2a3dbe7f3403259b6c7886d555f12 (2026-12-02)
     files: COPYING
 
 libiconv
-    https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz
+    https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.1.tar.gz
     commit (release (tarball))
     files: COPYING, COPYING.LIB
 
 libjpeg
     https://github.com/libjpeg-turbo/libjpeg-turbo.git
-    commit da20b14ff0db8785a0cabb2b8a71b5dc033d4006 (2026-10-04)
+    commit 4b393201fb3e576ef401a903a5cceafa1a8e65c1 (2026-12-08)
     files: LICENSE.md
 
 libjxl
     https://github.com/libjxl/libjxl.git
-    commit 8ec4d2e8e3a4012481ec48a44873d14abc2b17f8 (2026-10-04)
+    commit 00f73b0d59f82622dfe21cc8937e132bc0165cba (2026-12-08)
     files: LICENSE
 
 libmodplug
     https://github.com/Konstanty/libmodplug.git
-    commit 1f0c3f3d540daea4b53043ce310b4806f59d0cea (2026-08-31)
+    commit fb58b798b5a5d53a0d9dd4024b058cf6b526ae80 (2026-12-08)
     files: COPYING
 
 libmysofa
@@ -192,23 +192,23 @@ libmysofa
     files: LICENSE
 
 libopenmpt
-    https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.7.12+release.autotools.tar.gz
+    https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz
     commit (release (tarball))
     files: LICENSE
 
 libplacebo
     https://github.com/haasn/libplacebo.git
-    commit 92b5ac6db79f4d680eb656692f7bf51e9606f42a (2026-10-01)
+    commit bd819969bc5de677e9ed01bba984d8799a7ea04e (2026-12-09)
     files: LICENSE
 
 libpng
     https://github.com/glennrp/libpng.git
-    commit f6ae8535a31544706ccb93b7027cd56c1e1b93b9 (2026-10-02)
+    commit 0fdef309cc33a24081943c2ae4096950426e0216 (2026-11-27)
     files: LICENSE.md, LICENSES_MIT-0.txt, LICENSES_MIT.txt
 
 libpsl
     https://github.com/rockdaboot/libpsl.git
-    commit a629c831d09011f76974d931be7f6167be90673e (2026-09-14)
+    commit 06ea770deae17bb2bd4551d3390fe2ef53826a22 (2026-12-08)
     files: COPYING, LICENSE
 
 libsamplerate
@@ -218,12 +218,12 @@ libsamplerate
 
 libsdl2
     https://github.com/libsdl-org/SDL.git
-    commit 4c2d9014afda49553c76f7045529207bb593f9b5 (2026-10-02)
+    commit 26e7e7a63b79b71a24954d816a06285e327a4a03 (2026-12-09)
     files: LICENSE.txt
 
 libsixel
     https://github.com/saitoha/libsixel.git
-    commit a0151d940af8bb0733dac77248bd55ae86949e56 (2026-06-16)
+    commit c6df738c808e73d60ef641f9561c8158e3ec9543 (2026-12-03)
     files: LICENSE, LICENSE.images, LICENSE.mesa, LICENSE.pngsuite, LICENSE.pnmcolormap, LICENSE.sdump, LICENSE.sixel, LICENSE.stb
 
 libsoxr
@@ -233,12 +233,12 @@ libsoxr
 
 libsrt
     https://github.com/Haivision/srt.git
-    commit b1551573c74b529b8fdc4d93f1eee4c947017bf9 (2026-10-02)
+    commit 90afa5a8ea760c914b4d1552ee63c3596c69b8eb (2026-12-09)
     files: LICENSE
 
 libssh
     https://gitlab.com/libssh/libssh-mirror.git
-    commit ee5627aaf630fc0c304b12757e6654773f4c1033 (2026-09-29)
+    commit a97f9d899f2f04a53634b9dbe0215045f2a68839 (2026-12-09)
     files: COPYING
 
 libudfread
@@ -248,47 +248,47 @@ libudfread
 
 libunibreak
     https://github.com/adah1972/libunibreak.git
-    commit 28a2756b864c343f438cd22537d49d394d4666a5 (2026-09-15)
+    commit 9266fa15190eb2017476e6315b5176143a8f80b3 (2026-11-24)
     files: LICENCE
 
 libva
     https://github.com/intel/libva.git
-    commit f3fefceb192ca28abf588aadf2392350aebf46ce (2026-09-23)
+    commit 20c92c8a306e9a72bc2985ee81f95447f4a1416e (2026-12-09)
     files: COPYING
 
 libvpl
     https://github.com/intel/libvpl.git
-    commit 674d015bcb294bc39fa276e99a652ea045423e82 (2026-07-13)
+    commit ec718e8ede859f16d29c3cdeba3a3025031bc83d (2026-11-19)
     files: LICENSE
 
 libvpx
     https://chromium.googlesource.com/webm/libvpx.git
-    commit 0a6f769e44989222d99ded46daa1e9763637cc19 (2026-09-30)
+    commit ae5ba64a703f7170b9f285615216de434ddaad48 (2026-12-04)
     files: LICENSE
 
 libwebp
     https://chromium.googlesource.com/webm/libwebp.git
-    commit b4d85eea95fcd080d5669aed26cfebfb9c086d03 (2026-10-02)
+    commit c0eab7b9f5780f12027f2a1770b3136f862623cb (2026-12-09)
     files: COPYING
 
 libxml2
     https://github.com/GNOME/libxml2.git
-    commit 698b4186a077af318f611190ec678136dc110490 (2026-09-27)
+    commit 9efd021b6b7a7d8fba15386aadf83a5632725463 (2026-11-30)
     files: Copyright
 
 libzimg
     https://github.com/sekrit-twc/zimg.git
-    commit 67e0603271c080e22c8429856dd4a8a56587e61e (2026-09-03)
+    commit 9806db428022893543121c94c7069263cd92a71a (2026-11-22)
     files: COPYING
 
 libzvbi
     https://github.com/zapping-vbi/zvbi.git
-    commit d3a5ee9f2b047bf16cd1ee5ccf6ec05ee75409d0 (2026-08-12)
+    commit 34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5 (2026-10-22)
     files: COPYING.md
 
 luajit
     https://github.com/openresty/luajit2.git
-    commit f75bf45e8b869a8ee4562ab0183322c3ebf2d9f3 (2026-09-17)
+    commit 9138a5dfce027b7596e82931b37c0176ec3813c4 (2026-11-29)
     files: COPYRIGHT
 
 lzo
@@ -298,32 +298,32 @@ lzo
 
 mpv
     https://github.com/mpv-player/mpv.git
-    commit c1529642089bfebfc928a1c1664638a7a5d219ba (2026-10-04)
+    commit afd386480c27e8556e9fdef503a9ca82ab754d4f (2026-12-06)
     files: Copyright, LICENSE.GPL, LICENSE.LGPL
 
 mujs
     https://codeberg.org/ccxvii/mujs.git
-    commit 8a32c397b28fe45747ac4e9e4f3dca049825eda7 (2026-08-19)
+    commit a968144dcf3516635e3cb02d1849ccb4401d3668 (2026-11-23)
     files: COPYING
 
 nghttp2
     https://github.com/nghttp2/nghttp2.git
-    commit 7a6d122aac527b65434314c2a115f07281e08dbf (2026-10-03)
-    files: COPYING, LICENSE
+    commit fd17d89cddeca2afb2a81b796c930d1e30dd555f (2026-12-08)
+    files: COPYING
 
 nghttp3
     https://github.com/ngtcp2/nghttp3.git
-    commit 2304973e5a0c8b1fa4bb380b47945a000357f87f (2026-09-17)
+    commit 54f1ffe44fa050bcbb43051a7bba4fd7b1a22191 (2026-12-09)
     files: COPYING
 
 ngtcp2
     https://github.com/ngtcp2/ngtcp2.git
-    commit b9fc4d55ce6035a4cc76dc456ced6371e98f9214 (2026-10-04)
+    commit aabb7915d0b8caee0d9c402a74ef62b0107434ad (2026-12-10)
     files: COPYING
 
 nvcodec-headers
     https://github.com/FFmpeg/nv-codec-headers.git
-    commit eddcea9e27f6b772057c9b3f87de2cc1737faffc (2026-07-15)
+    commit f2053071ea93137255b6dcf42e9b4c9e0965a44e (2026-10-24)
     files: dynlink_cuda.h-license.txt
 
 ogg
@@ -333,57 +333,57 @@ ogg
 
 openal-soft
     https://github.com/kcat/openal-soft.git
-    commit 3a2753eedf56421b3d2b904378d70aefffa86d11 (2026-10-04)
+    commit da85e743df343c3a4c132905d2ff3bd4aa34b864 (2026-12-09)
     files: COPYING, LICENSE-pffft, LICENSE.Apache-2.0.txt, LICENSE.BSD-3-Clause.txt
 
 openssl
     https://github.com/openssl/openssl.git
-    commit 4d25710dbfeacbb36d055592a3bc6811172248b1 (2026-10-02)
+    commit 3733e3e5032ce5cac5ad63d5ebd1cc0bb61230a9 (2026-12-10)
     files: LICENSE.txt
 
 opus
     https://github.com/xiph/opus.git
-    commit 503d81b138d76621aae4b12786e90de48aa8db3a (2026-09-11)
+    commit 2afd6616181997fe1200c3640d6ee1dd0efca2e4 (2026-12-08)
     files: COPYING, LICENSE_PLEASE_READ.txt
 
 rubberband
     https://github.com/breakfastquay/rubberband.git
-    commit e4296ac80b1170018a110bc326fd0d45a0eb27d6 (2025-02-27)
+    commit da48b9ac0961c3ce31b85ee3f51473e1300a86fa (2026-12-09)
     files: COPYING
 
 shaderc
     https://github.com/google/shaderc.git
-    commit ba3e587dbc13d423c713e964ac08e094731a034d (2026-10-01)
+    commit 337b018a12cd319f25b85f0237d5028b6e287205 (2026-12-03)
     files: LICENSE
 
 speex
     https://github.com/xiph/speex.git
-    commit a1b872e6704cc5825750098ce0e0c0b4aacaef4d (2026-06-18)
+    commit 09b569d1b437e5edccf3406a38714ad795e46d38 (2026-10-31)
     files: COPYING
 
 spirv-cross
     https://github.com/KhronosGroup/SPIRV-Cross.git
-    commit 38abe362c57311a77808b7ec4d1d0d9ceb8d9370 (2026-09-26)
+    commit 41c2648c7d1d45b9c97922af2f6ad75e26802c29 (2026-12-04)
     files: LICENSE, LICENSES_Apache-2.0.txt, LICENSES_CC-BY-4.0.txt, LICENSES_LicenseRef-KhronosFreeUse.txt, LICENSES_MIT.txt
 
 spirv-headers
     https://github.com/KhronosGroup/SPIRV-Headers.git
-    commit 86f980c731e62ae4eaf383d320449d71687936bf (2026-10-02)
+    commit 7944ae8122329d77f6618b5984bd95335828eb1a (2026-12-09)
     files: LICENSE, LICENSES_CC-BY-4.0.txt, LICENSES_MIT.txt
 
 spirv-tools
     https://github.com/KhronosGroup/SPIRV-Tools.git
-    commit 1ba1f5b8fe921e46091d18370f91fb46450ff786 (2026-10-02)
+    commit 9c5bc9d91a93e80d07d5c175b2a69ebbe8d43db0 (2026-12-08)
     files: LICENSE
 
 subrandr
     https://github.com/afishhh/subrandr.git
-    commit eaf47d947e754565fe60e88ffe9665a2a32b18d5 (2026-09-27)
+    commit 76ac4d3f1b589567d54a7e5a25d7813132760cf9 (2026-12-05)
     files: LICENSE
 
 svtav1
-    https://gitlab.com/AOMediaCodec/SVT-AV1.git
-    commit 1394731134e0ca891e11db3cd98144d1aa9a7b72 (2026-10-02)
+    https://github.com/AOMediaCodec/SVT-AV1.git
+    commit 6e501d7c7e978349eeab45a5c1d43a226395cd5b (2026-12-07)
     files: LICENSE-BSD2.md, LICENSE.md
 
 uavs3d
@@ -398,7 +398,7 @@ uchardet
 
 vapoursynth
     https://github.com/vapoursynth/vapoursynth.git
-    commit dd11a9da6f8e2bb24ab4bb084d44bf01fb93612a (2026-10-04)
+    commit e70cd6319ec988aa9786b799fc450fe933f6754d (2026-12-05)
     files: COPYING.LESSER
 
 vorbis
@@ -408,12 +408,12 @@ vorbis
 
 vulkan
     https://github.com/KhronosGroup/Vulkan-Loader.git
-    commit b82e310e99c20bfac8dd3123c9e939f81ce54b89 (2026-10-02)
+    commit bf7b4584ba10b662d1e45640313412a7dda7240e (2026-12-06)
     files: LICENSE.txt, LICENSES_Apache-2.0.txt, LICENSES_CC-BY-4.0.txt, LICENSES_HPND-Kevlin-Henney.txt, LICENSES_MIT-Khronos-old.txt, LICENSES_MIT.txt
 
 vulkan-header
     https://github.com/KhronosGroup/Vulkan-Headers.git
-    commit c46850864f4661461b0f6cb9922c058ffea4915e (2026-10-02)
+    commit 69adb3b9f65bd88e3b1794dc04dd3a9de660f13b (2026-12-08)
     files: LICENSE.md, LICENSES_Apache-2.0.txt, LICENSES_MIT.txt
 
 x264
@@ -423,25 +423,25 @@ x264
 
 x265
     https://github.com/Multicorewareinc/x265.git
-    commit ea8b761899ecf91cbd4f8b83e85d8444b1b94c80 (2026-09-30)
+    commit 758c734c479c2fc20b3af180683ecc1fabe5de18 (2026-12-09)
     files: COPYING
 
 xxhash
     https://github.com/Cyan4973/xxHash.git
-    commit 680bf463fa1ca0461b9a7c2dab7556e1f54cf4cf (2026-09-19)
+    commit 2ec67caeb18ec15ae60c0853174331089acddfc0 (2026-10-28)
     files: LICENSE
 
 xz
     https://github.com/tukaani-project/xz.git
-    commit 6d4309bd5fd8973109954a74e0eb87e14060e6b7 (2026-10-03)
+    commit 59fe283691c0d18793e3aad43cdf45ea700a3972 (2026-12-03)
     files: COPYING, COPYING.0BSD, COPYING.GPLv2, COPYING.GPLv3, COPYING.LGPLv2.1
 
 zlib
     https://github.com/zlib-ng/zlib-ng.git
-    commit 72aceeac37bdd0704df14aac1823b4f80f4a5cf3 (2026-10-04)
+    commit c8ca226d0a445d5cc61bfdd9ee5d6c2635f4df65 (2026-12-09)
     files: LICENSE.md
 
 zstd
-    https://github.com/facebook/zstd.git
-    commit 4267b2b7ab4b787fcb8ef3a3308526b67726d2fd (2026-10-01)
+    https://github.com/meta/zstd.git
+    commit ec54f30acf7714a1589588ffc3a3229939e3f05f (2026-12-09)
     files: COPYING, LICENSE

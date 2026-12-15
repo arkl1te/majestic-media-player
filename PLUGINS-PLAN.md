@@ -503,7 +503,13 @@ Done in sub-steps, each verified against the baseline and committed by the user:
   `replacePlugins` (`tmp/plugbase/unit/upd`). CI's AppImage test plays an ADX through Game
   Audio with both plugins on. The AppImage's license check failed already at a812c2f (cmake, likely its
   `share/mime` file, read since the MIME work of fb85a34): `assets/licenses/appimage` rewritten.
-  Left: the user pushes; the Linux run passes (the Windows one needs libmpv repinned first).
+  CI at 8388cd1: the AppImage loads both plugins on Ubuntu 22.04 and 24.04, Debian 12 and
+  Fedora; but its ADX hadn't started (no sound device there: duration 0), so the test now sets
+  mpv's null audio output and checks the stream plays (3 s, 2 channels at 44.1 kHz, time
+  going on). libmpv repinned (shinchiro deleted 20261005): 20261210, its licenses collected again
+  (`tmp/libmpvlic`), mirrored in this repository's prerelease `libmpv-20261210`; built and run on
+  the laptop with it (plugins, game audio, a video). Left: the user makes the mirror release,
+  then pushes; both runs passing.
 
 Until 2.6, a release built by CI has no Game Audio (the library isn't bundled yet): no release
 before then.

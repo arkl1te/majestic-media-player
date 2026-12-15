@@ -88,6 +88,16 @@ the README offers its source, so the build it names must be the one shipped.
 libmpv build, collected once at the commits it was built from (`INDEX.txt`):
 collect them again for a new libmpv.
 
+libmpv is shinchiro/mpv-winbuild-cmake's build, which keeps only its last
+builds (about a month's): a pin there stops downloading (20261005 did, failing
+CI). So the archive, unchanged, is mirrored in a release of this repository
+named `libmpv-<date>`, a prerelease (`/releases/latest`, which the updater
+reads, never returns one; tags other than `v*` start no workflow), and
+`LIBMPV_URL` points there, `LIBMPV_SHA256` its checksum. A new libmpv: the
+build's archive from shinchiro, its licenses collected again (its recipe
+commit, the newest commit of each package before the build ran), the README's
+libmpv block, and a new mirror release.
+
 | Command | What it does |
 |---|---|
 | `tools/windows.sh build` | Build `majestic-media-player.exe` in the source tree |

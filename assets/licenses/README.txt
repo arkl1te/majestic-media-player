@@ -12,12 +12,13 @@ License:  GNU General Public License, version 3 (GPL-3.0.txt).
           mpv is GPLv2-or-later (mpv-Copyright.txt); this build includes FFmpeg
           configured with --enable-gpl --enable-version3, x264, x265 and
           Rubber Band, which makes the DLL as a whole GPLv3.
-Build:    shinchiro/mpv-winbuild-cmake, release 20261005, recipe commit
-          05a60b3cfd04e3e3b89918f4a27f3dde2935dff2, mpv commit c152964208.
-Source:   https://github.com/mpv-player/mpv/tree/c152964208
-          https://github.com/shinchiro/mpv-winbuild-cmake/tree/05a60b3cfd04e3e3b89918f4a27f3dde2935dff2
+Build:    shinchiro/mpv-winbuild-cmake, release 20261210, recipe commit
+          75033c1e5b207aee88d0c44a5839331ba64dfb5d, mpv commit afd386480c.
+Source:   https://github.com/mpv-player/mpv/tree/afd386480c
+          https://github.com/shinchiro/mpv-winbuild-cmake/tree/75033c1e5b207aee88d0c44a5839331ba64dfb5d
           (packages/*.cmake there names every library in it and where it comes from)
-          https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261005
+          The build itself, unchanged:
+          https://github.com/arkl1te/majestic-media-player/releases/tag/libmpv-20261210
 Includes: 89 libraries (FFmpeg, x264, x265, dav1d, libass, FreeType, OpenSSL...).
           Each one's license files, as of this build, are in libmpv\, listed
           with their source and commit in libmpv\INDEX.txt.

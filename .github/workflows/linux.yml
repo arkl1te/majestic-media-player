@@ -125,16 +125,18 @@ jobs:
           grep -qx 'dump height = 360' play.log
 
       # The plugins bundled: both on, and the ADX played by Game Audio's
-      # vgmstream (its stream), not by mpv's FFmpeg.
+      # vgmstream (its stream), not by mpv's FFmpeg: its 3 s, 2 channels at
+      # 44.1 kHz, the time going on. No sound device here: mpv's null audio
+      # output, without which a file of sound alone doesn't start.
       - name: Plays game audio through its bundled plugin
         shell: bash
         run: |
           f=$PWD/${{ needs.build.outputs.name }}.AppImage
           export XDG_CONFIG_HOME=$PWD/config-game XDG_CACHE_HOME=$PWD/cache-game
-          export MMP_SCRIPT="2:plugdump;2.2:vgmdump;3:quit"
+          export MMP_SCRIPT="0.1:set ao null;2:plugdump;2.2:vgmdump;3:quit"
           timeout 60 "$f" "$PWD/tone.adx" 2>&1 | tee game.log
           grep -qF 'plugins on=@["modarchive", "gameaudio"]' game.log
-          grep -q '^vgm path=tone.adx source=mmpplug://gameaudio/' game.log
+          grep -qE '^vgm path=tone.adx source=mmpplug://gameaudio/1 duration=3\.000 t=(0\.0*[1-9]|[1-3]\.)[0-9]* channels=2 rate=44100 ' game.log
 
       # A link: mpv can't open the page by itself, so the player offers to
       # install yt-dlp; the script says yes (Install), the player downloads it

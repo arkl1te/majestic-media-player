@@ -23,7 +23,11 @@ cd "$(dirname "$0")/.."
 source tools/progress.sh
 
 BIN=majestic-media-player.exe
-LIBMPV_URL=https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261005/mpv-dev-x86_64-20261005-git-c152964208.7z
+# shinchiro/mpv-winbuild-cmake's release 20261210, unchanged, mirrored in this
+# repository's release libmpv-20261210 (a prerelease: never the latest, which
+# Help > Check for Updates reads): shinchiro keeps only its last builds.
+LIBMPV_URL=https://github.com/arkl1te/majestic-media-player/releases/download/libmpv-20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z
+LIBMPV_SHA256=9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5
 LIBMPV_DIR=vendor/libmpv
 MESA_URL=https://github.com/pal1000/mesa-dist-win/releases/download/26.2.4/mesa3d-26.2.4-release-msvc.7z
 MESA_DIR=vendor/mesa
@@ -60,6 +64,10 @@ fetch_libmpv() {
   rm -rf "$LIBMPV_DIR"
   mkdir -p "$LIBMPV_DIR"
   pb_download "libmpv" "$LIBMPV_URL" "$LIBMPV_DIR/mpv-dev.7z"
+  if [[ $(sha256sum "$LIBMPV_DIR/mpv-dev.7z" | cut -d' ' -f1) != "$LIBMPV_SHA256" ]]; then
+    echo "libmpv's archive doesn't match its pinned checksum" >&2
+    exit 1
+  fi
   local sz
   sz=$(find_7z)
   (cd "$LIBMPV_DIR" && "$sz" x -y mpv-dev.7z >/dev/null)
