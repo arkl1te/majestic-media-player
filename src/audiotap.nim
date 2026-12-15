@@ -6,7 +6,8 @@
 ## after mpv's volume and filters, in time with the sound. Streams come and go
 ## with files (mpv opens one per audio output), followed through the server's
 ## sink-input events. The callbacks run on libpulse's thread and touch only
-## C memory.
+## C memory: no Nim strings or seqs, not even for a trace line (`cprint`).
+## Nim 2.2.12's allocator crashes on a thread it didn't start (issue #4).
 ##
 ## Windows (10 2004+): WASAPI's process loopback records this process's
 ## sound (mpv's output, its children's too) on a thread of its own, polled
@@ -45,6 +46,8 @@ when defined(linux):
   proc dlsym(h: pointer, name: cstring): pointer {.importc, header: "<dlfcn.h>".}
   proc strcmp(a, b: cstring): cint {.importc, header: "<string.h>".}
   proc getpid(): cint {.importc, header: "<unistd.h>".}
+  proc cprint(f: File, fmt: cstring) {.importc: "fprintf", header: "<stdio.h>", varargs.}
+    ## A trace line from libpulse's thread, without Nim's heap.
 
   type
     PaSampleSpec {.bycopy.} = object
@@ -207,7 +210,7 @@ when defined(linux):
           s.ring[w] = f[k * 2]
           s.ring[w + 1] = f[k * 2 + 1]
           inc s.written
-        if s.written == frames: stderr.writeLine "AVSTRACE tap first data slot ", i  # AVSTRACE
+        if s.written == frames: cprint(stderr, "AVSTRACE tap first data slot %d\n", cint(i))  # AVSTRACE
         s.lastWrite = getMonoTime().ticks
         release(t.lock)
       discard paStreamDrop(st)
@@ -251,7 +254,7 @@ when defined(linux):
       return
     s.stream = st
     s.connected = true
-    stderr.writeLine "AVSTRACE tap recording monitor ", monitor, " of input ", s.input  # AVSTRACE
+    cprint(stderr, "AVSTRACE tap recording monitor %s of input %u\n", monitor, cuint(s.input))  # AVSTRACE
 
   proc onSinkInput(c: pointer, info: pointer, eol: cint, ud: pointer) {.cdecl.} =
     ## A playback stream: ours when its client's process is this one.
@@ -263,7 +266,7 @@ when defined(linux):
     if pid == nil or strcmp(pid, cast[cstring](addr t.pid[0])) != 0: return
     let idx = u32At(info, SiIndex)
     let sink = u32At(info, SiSink)
-    stderr.writeLine "AVSTRACE tap sink-input ", idx, " sink ", sink  # AVSTRACE
+    cprint(stderr, "AVSTRACE tap sink-input %u sink %u\n", cuint(idx), cuint(sink))  # AVSTRACE
     var slot = -1
     for i in 0 ..< MaxStreams:
       if t.slots[i].used and t.slots[i].input == idx:
