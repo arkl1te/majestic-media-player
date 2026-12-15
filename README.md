@@ -35,19 +35,6 @@ Majestic's aim is to be the video player I wish I had.
 - **A shield button** that keeps a player's file: files opened from the file manager start a new player instead.
 - **A silent delay after very short audio files.**
 
-<!-- Unreleased (newer than v0.25.0). Once a release with them is tagged, put them in the list above:
-- After "A command palette": - **Join videos** of any size, frame rate or shape.
-- After "Seek bar previews": - **A waveform seek bar.**
-- A-B line: - **A-B loops, ping-pong, smooth reverse playback and an equalizer.**
-- After the A-B line: - **A loop editor** with zero crossings and how seamless the loop sounds.
-- Playlists line: - **Several playlists**, foobar2000-style, with a playback queue and group headers.
-- Tag editor line: - **A tag editor**, even for files that can't hold tags (MIDI, tracker modules...).
-- After "MIDI music": - **Game music** (ADX, HCA, BRSTM, Wwise, ATRAC9 and hundreds more), looped as games play it.
-- After "A tag editor": - **A subtitle editor**, Aegisub-style, its edits shown live on the video.
-- After "Taskbar media controls": - **Global keys and media keys**: any command's key can work from other programs.
-- After "Tracker music": - **Plugins**, the first playing random tracker music from modarchive.org.
--->
-
 Hold Ctrl, Shift or Alt to see what else you can do, or press F1 for every shortcut. Try right-clicking everything, too!
 
 ## Install
